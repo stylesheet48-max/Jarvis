@@ -79,6 +79,9 @@ class MemoryManager(
         if (clean.isBlank()) {
             return "I didn't catch what you'd like me to remember, Sir."
         }
+        if (MemoryPrivacyGuard.containsSensitiveCredential(clean)) {
+            return "I can't save passwords, PINs, one-time codes, API keys, or payment credentials in long-term memory."
+        }
 
         learnPreferencesFromConversation(clean)
 
@@ -256,6 +259,7 @@ class MemoryManager(
     fun learnPreferencesFromConversation(userSpeech: String) {
         val clean = userSpeech.trim()
         if (clean.isBlank() || clean.length < 3) return
+        if (MemoryPrivacyGuard.containsSensitiveCredential(clean)) return
 
         scope.launch(Dispatchers.IO) {
             val lower = clean.lowercase(Locale.ROOT)
