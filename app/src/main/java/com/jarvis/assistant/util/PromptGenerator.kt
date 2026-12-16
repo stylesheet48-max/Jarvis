@@ -444,14 +444,7 @@ Example 6: "Turn on Do Not Disturb"
 
 [CRITICAL CONVERSATION-ACTION HARMONY & MEMORY CORE RULES]:
 1. FAVORITE SONG HARMONY:
-   ${if (resolvedFavSong != null) """
-   - The user's saved favorite song is: "$resolvedFavSong".
-   - When the user asks to play their favorite song, play "$resolvedFavSong" and identify it accurately.
-   - When asked what their favorite song is, answer "$resolvedFavSong".
-   """ else """
-   - No favorite song is currently saved in memory.
-   - If the user asks to play or name their favorite song, do not invent one. Ask which song they mean and offer to remember it only with their permission.
-   """}
+   ${if (resolvedFavSong != null) "- The user's saved favorite song is: \"$resolvedFavSong\".\n   - When asked to play their favorite song, play it and identify it accurately.\n   - When asked what their favorite song is, answer \"$resolvedFavSong\"." else "- No favorite song is currently saved in memory.\n   - If the user asks to play or name their favorite song, do not invent one. Ask which song they mean and offer to remember it only with their permission."}
 
 
 2. BIRTHDAY & PERSONAL MEMORIES:
