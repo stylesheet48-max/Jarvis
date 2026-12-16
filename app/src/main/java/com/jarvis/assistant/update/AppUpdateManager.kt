@@ -93,9 +93,8 @@ object AppUpdateManager {
 
                 // Only signed production APKs are eligible for in-app updates. Debug APKs
                 // must never be offered as production OTA packages.
-                if (apkDownloadUrl.isBlank() || sha256DownloadUrl.isBlank() ||
-                    !apkDownloadUrl.startsWith("https://github.com/") ||
-                    !sha256DownloadUrl.startsWith("https://github.com/")) {
+                if (!isTrustedReleaseAsset(apkDownloadUrl, "app-release.apk") ||
+                    !isTrustedReleaseAsset(sha256DownloadUrl, "app-release.apk.sha256")) {
                     withContext(Dispatchers.Main) { onResult(Result.success(null)) }
                     return@launch
                 }
@@ -121,6 +120,16 @@ object AppUpdateManager {
                 }
             }
         }
+    }
+
+    internal fun isTrustedReleaseAsset(url: String, expectedFileName: String): Boolean {
+        return runCatching {
+            val uri = Uri.parse(url)
+            uri.scheme.equals("https", ignoreCase = true) &&
+                uri.host.equals("github.com", ignoreCase = true) &&
+                uri.path.orEmpty().startsWith("/$GITHUB_OWNER/$GITHUB_REPO/releases/download/") &&
+                uri.lastPathSegment == expectedFileName
+        }.getOrDefault(false)
     }
 
     internal fun isRemoteVersionNewer(remoteTag: String, installedVersion: String): Boolean {
@@ -165,6 +174,11 @@ object AppUpdateManager {
         onProgress: (Int) -> Unit,
         onError: (String) -> Unit
     ) {
+        if (!isTrustedReleaseAsset(downloadUrl, "app-release.apk") ||
+            !isTrustedReleaseAsset(sha256Url, "app-release.apk.sha256")) {
+            onError("Update blocked: the APK or checksum URL is not an official JARVIS GitHub release asset.")
+            return
+        }
         if (!canRequestPackageInstalls(context)) {
             requestInstallPermission(context)
             onError("Please allow 'Install unknown apps' permission for JARVIS and tap Update again.")
