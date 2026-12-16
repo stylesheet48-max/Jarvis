@@ -126,6 +126,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             if (System.currentTimeMillis() - otp.timestamp < 120_000L) { // valid for 2 minutes
                 return otp.code
             }
+            latestExtractedOtp = null
             return null
         }
 
@@ -317,11 +318,13 @@ class JarvisAccessibilityService : AccessibilityService() {
                 val fullText = texts.joinToString(" ")
                 if (fullText.isNotBlank()) {
                     val otpRegex = Regex("""\b(?:OTP|code|verification|passcode|is|pin|password)[^\d]*(\d{4,8})\b""", RegexOption.IGNORE_CASE)
-                    val match = otpRegex.find(fullText) ?: Regex("""\b(\d{4,6})\b""").find(fullText)
+                    // Only accept explicitly labelled verification codes. Do not harvest arbitrary
+                    // 4-6 digit numbers from banking, chat, or other notification content.
+                    val match = otpRegex.find(fullText)
                     if (match != null) {
                         val code = match.groupValues.lastOrNull { it.isNotBlank() && it.all { c -> c.isDigit() } }
                         if (code != null && code.length in 4..8) {
-                            Log.i(TAG, "Auto-detected incoming OTP/code from notification ($pkg): $code")
+                            // Never write one-time codes or their notification content to Logcat.
                             latestExtractedOtp = ExtractedOtp(code, System.currentTimeMillis(), pkg)
                         }
                     }
