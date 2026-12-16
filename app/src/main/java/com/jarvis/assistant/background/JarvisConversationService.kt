@@ -514,14 +514,14 @@ class JarvisConversationService : Service() {
                 if (!isCharging && batteryPct in 1..20 && batteryPct != lastBatteryLevelAlerted) {
                     lastBatteryLevelAlerted = batteryPct
                     val alertText = "Mahesh Sir, battery is running low at $batteryPct percent. Please connect your charger!"
-                    Log.i("JarvisService", "Battery low alert triggered: $alertText")
+                    Log.i("JarvisService", "Battery low alert triggered")
                     if (liveWebSocket?.isSessionReady() != true) {
                         tts?.speak(alertText, TextToSpeech.QUEUE_ADD, null, "battery_alert")
                     }
                 } else if (isCharging && batteryPct >= 100 && !lastBatteryFullAlerted) {
                     lastBatteryFullAlerted = true
                     val fullText = "Mahesh Sir, your phone is fully charged at 100 percent. You can disconnect your charger."
-                    Log.i("JarvisService", "Battery full alert triggered: $fullText")
+                    Log.i("JarvisService", "Battery full alert triggered")
                     if (liveWebSocket?.isSessionReady() != true) {
                         tts?.speak(fullText, TextToSpeech.QUEUE_ADD, null, "battery_full")
                     }
@@ -951,7 +951,7 @@ class JarvisConversationService : Service() {
                             }
                             _liveAssistantResponse.value = currentTurnAssistantText.toString().trim()
                             val assistantText = currentTurnAssistantText.toString().lowercase(Locale.ROOT)
-                            Log.d("JarvisService", "Assistant text so far: '$assistantText'")
+                            Log.d("JarvisService", "Assistant text received: ${assistantText.length} chars")
                         }
 
                         override fun onUserTextReceived(textChunk: String) {
@@ -1006,11 +1006,11 @@ class JarvisConversationService : Service() {
                             updateNotification()
                             val userText = currentTurnUserText.toString().lowercase(Locale.ROOT)
                             if (isStopCommand(userText)) {
-                                Log.i("JarvisService", "Detected explicit stop/cancel in user speech: '$userText'. Aborting all tasks.")
+                                Log.i("JarvisService", "Explicit stop/cancel command detected; aborting all tasks")
                                 cancelAllActiveTools()
                             }
                             if (isExplicitStandbyCommand(userText)) {
-                                Log.i("JarvisService", "Detected explicit background / sleep command in user speech: '$userText'")
+                                Log.i("JarvisService", "Explicit background/sleep command detected")
                                 minimizeToHomeScreen()
                                 transitionToSleep("Speech recognized sleep command: $userText")
                                 return
@@ -1306,7 +1306,7 @@ class JarvisConversationService : Service() {
                         }
 
                         override fun onError(message: String, isFatal: Boolean, errorCode: String?) {
-                            Log.e("JarvisService", "GeminiLive onError: fatal=$isFatal, code=$errorCode, msg=$message")
+                            Log.e("JarvisService", "GeminiLive error: fatal=$isFatal, code=$errorCode")
                             updateNotification()
                             serviceScope.launch { _events.emit(message) }
                             when (errorCode) {
@@ -1575,7 +1575,7 @@ class JarvisConversationService : Service() {
                             if (totalVoicedFramesInCurrentUtterance >= VAD_MIN_UTTERANCE_FRAMES || currentTurnUserText.trim().isNotEmpty()) {
                                 if (preferences.isOwnerVoiceEnabled && preferences.hasOwnerVoiceProfile() && !isCurrentTurnOwnerVoiceVerified) {
                                     val nonOwnerQuery = currentTurnUserText.toString().trim()
-                                    Log.w("JarvisService", "Non-owner speech ended: '$nonOwnerQuery'; IGNORING utterance, suppressing reply, and recording to history.")
+                                    Log.w("JarvisService", "Non-owner speech ended; utterance ignored")
                                     val app = application as? JarvisApp
                                     val loggedQuery = if (nonOwnerQuery.isNotEmpty()) nonOwnerQuery else "(Unrecognized voice)"
                                     app?.chatRepository?.addTurn(
@@ -2724,11 +2724,11 @@ class JarvisConversationService : Service() {
         if (hasExecutedCommandInCurrentTurn || cleanSpeech == lastHandledCommandText) return
 
         if (preferences.isOwnerVoiceEnabled && preferences.hasOwnerVoiceProfile() && !isCurrentTurnOwnerVoiceVerified) {
-            Log.w("JarvisService", "BLOCKED local command execution: Speaker is not verified owner! ('$cleanSpeech')")
+            Log.w("JarvisService", "Blocked local command execution: speaker is not verified owner")
             return
         }
 
-        Log.d("JarvisService", "checkAndExecuteCommand: '$cleanSpeech'")
+        Log.d("JarvisService", "Checking recognized command (${cleanSpeech.length} chars)")
 
         val app = application as? JarvisApp ?: return
         val isAwaitingConfirm = app.whatsAppAssistant.hasPendingDraft() || pendingGenericCommand != null
@@ -2773,7 +2773,7 @@ class JarvisConversationService : Service() {
             }
 
             lastHandledCommandText = cleanSpeech
-            Log.i("JarvisService", "USER TEXT → Detected command [${parsed.matchedPattern}] confidence=${parsed.confidence}: $cmd")
+            Log.i("JarvisService", "User command detected: confidence=${parsed.confidence}")
             executeDetectedCommand(cmd, cleanSpeech)
         } else {
             Log.d("JarvisService", "No command match from user text (confidence=${parsed.confidence})")
@@ -2965,7 +2965,7 @@ class JarvisConversationService : Service() {
 
         if (command != null) {
             lastHandledAssistantCommand = clean
-            Log.i("JarvisService", "ASSISTANT TEXT → Detected hardware command [$matchSource]: $command")
+            Log.i("JarvisService", "Assistant hardware command detected from source: $matchSource")
             executeDetectedCommand(command, "assistant: $clean")
         }
     }
@@ -2993,7 +2993,7 @@ class JarvisConversationService : Service() {
                     tts?.speak(result, TextToSpeech.QUEUE_FLUSH, null, "command_feedback")
                 }
             } catch (e: Exception) {
-                Log.e("JarvisService", "Command execution FAILED: ${e.message}", e)
+                Log.e("JarvisService", "Command execution failed (${e.javaClass.simpleName})", e)
             }
         }
     }
@@ -3258,7 +3258,7 @@ class JarvisConversationService : Service() {
             // Word-level array must be present: never wake blindly without confidence verification.
             val resultArr = json.optJSONArray("result")
             if (resultArr == null || resultArr.length() == 0) {
-                Log.d("JarvisService", "WAKE REJECTED: No word-level result array for '$text'. Ignored.")
+                Log.d("JarvisService", "Wake rejected: no word-level result array (hypothesis length=${text.length})")
                 return
             }
 
