@@ -185,10 +185,9 @@ class AppPreferences(context: Context) {
     private fun migrateApiKeyToEncryptedStorage() {
         val legacyKey = prefs.getString(KEY_API_KEY, null)?.trim().orEmpty()
         if (legacyKey.isEmpty()) return
-        val secure = secureApiPrefs ?: run {
-            prefs.edit().remove(KEY_API_KEY).commit()
-            return
-        }
+        // Preserve the legacy value if encrypted storage is unavailable. Deleting it here
+        // would permanently lose the user's API key on devices where Keystore initialization fails.
+        val secure = secureApiPrefs ?: return
         try {
             val existing = secure.getString(KEY_API_KEY, null)
             if (existing.isNullOrEmpty()) {
