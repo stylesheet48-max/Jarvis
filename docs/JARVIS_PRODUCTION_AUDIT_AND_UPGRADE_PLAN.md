@@ -51,7 +51,8 @@ Additional audit correction:
 7. Verify downloaded APK SHA-256 before launching Package Installer.
 8. Debug CI runs `testDebugUnitTest`, `lintDebug`, and `assembleDebug`.
 9. Production releases are built only from version tags (`v*`) and require keystore/signing secrets.
-10. Add tests for semantic version comparison.\n11. Redact personal memory values from Logcat.\n12. Redact raw user speech, assistant output, and command text from conversation-service logs.\n13. Add user-controlled JSON export and clear-all controls to the memory screen.\n14. Add a dependency-aware multi-agent orchestration core with explicit approval and failure gates, plus unit tests.\n15. Add a long-term-memory credential exclusion guard and regression tests.
+10. Add tests for semantic version comparison.
+11. Redact personal memory values from Logcat.\n12. Redact raw user speech, assistant output, and command text from conversation-service logs.\n13. Add user-controlled JSON export and clear-all controls to the memory screen.\n14. Add a dependency-aware multi-agent orchestration core with explicit approval and failure gates, plus unit tests.\n15. Add a long-term-memory credential exclusion guard and regression tests.
 
 ## 4. Release setup required
 
