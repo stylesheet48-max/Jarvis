@@ -45,6 +45,9 @@ jobs:
           JARVIS_DEVELOPER_NAME: ${{ vars.JARVIS_DEVELOPER_NAME }}
           JARVIS_COPYRIGHT_OWNER: ${{ vars.JARVIS_COPYRIGHT_OWNER }}
         run: |
+          VERSION_NAME=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          test "$VERSION_NAME" = "$TAG_VERSION" || { echo "Tag version $TAG_VERSION does not match app version $VERSION_NAME"; exit 1; }
           chmod +x ./gradlew
           ./gradlew verifyReleaseSecurityInputs :app:assembleRelease --no-daemon --stacktrace --max-workers=2
 
