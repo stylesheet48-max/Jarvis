@@ -79,6 +79,9 @@ class MemoryManager(
         if (clean.isBlank()) {
             return "I didn't catch what you'd like me to remember, Sir."
         }
+        if (MemoryPrivacyGuard.containsSensitiveCredential(clean)) {
+            return "I can't save passwords, PINs, one-time codes, API keys, or payment credentials in long-term memory."
+        }
 
         learnPreferencesFromConversation(clean)
 
@@ -103,7 +106,7 @@ class MemoryManager(
             key = key,
             value = clean
         )
-        Log.i(TAG, "Saved long-term memory in category '$category': $clean")
+        Log.i(TAG, "Saved long-term memory entry in category: $category")
         val response = "Sir, I have permanently committed that to memory: $clean."
         chatRepository.addTurn(clean, response)
         return response
@@ -200,7 +203,7 @@ class MemoryManager(
         if (clean.isBlank() || clean.equals("my favorite song", ignoreCase = true) || clean.equals("favorite song", ignoreCase = true)) return
 
         val currentFav = preferences.recordSongPlay(clean)
-        Log.i(TAG, "Tracked song play: '$clean'. Current top favorite: '$currentFav'")
+        Log.i(TAG, "Updated song preference statistics")
 
         scope.launch(Dispatchers.IO) {
             repository.saveMemory(
@@ -256,6 +259,7 @@ class MemoryManager(
     fun learnPreferencesFromConversation(userSpeech: String) {
         val clean = userSpeech.trim()
         if (clean.isBlank() || clean.length < 3) return
+        if (MemoryPrivacyGuard.containsSensitiveCredential(clean)) return
 
         scope.launch(Dispatchers.IO) {
             val lower = clean.lowercase(Locale.ROOT)
@@ -271,7 +275,7 @@ class MemoryManager(
                         key = fact.take(30),
                         value = fact
                     )
-                    Log.i(TAG, "Learned explicit fact: $fact")
+                    Log.i(TAG, "Learned an explicit user fact")
                 }
             }
 
@@ -287,7 +291,7 @@ class MemoryManager(
                         key = "user_name",
                         value = name
                     )
-                    Log.i(TAG, "Learned user name: $name")
+                    Log.i(TAG, "Learned user name preference")
                 }
             }
 
@@ -310,7 +314,7 @@ class MemoryManager(
                         key = "user_birthday",
                         value = bday
                     )
-                    Log.i(TAG, "Learned user's birthday: $bday")
+                    Log.i(TAG, "Learned birthday preference")
                 }
             }
 
@@ -326,7 +330,7 @@ class MemoryManager(
                         key = "user_location",
                         value = loc
                     )
-                    Log.i(TAG, "Learned user location: $loc")
+                    Log.i(TAG, "Learned location preference")
                 }
             }
 
@@ -341,7 +345,7 @@ class MemoryManager(
                         key = "user_profession",
                         value = job
                     )
-                    Log.i(TAG, "Learned user profession: $job")
+                    Log.i(TAG, "Learned profession preference")
                 }
             }
 
@@ -358,7 +362,7 @@ class MemoryManager(
                         key = "favorite_song",
                         value = song
                     )
-                    Log.i(TAG, "Learned user's favorite song: $song")
+                    Log.i(TAG, "Learned favorite song preference")
                 }
             }
 
@@ -374,7 +378,7 @@ class MemoryManager(
                         key = "favorite_app",
                         value = app
                     )
-                    Log.i(TAG, "Learned user's favorite app: $app")
+                    Log.i(TAG, "Learned favorite app preference")
                 }
             }
 
@@ -391,7 +395,7 @@ class MemoryManager(
                         key = "relation_$name",
                         value = relation
                     )
-                    Log.i(TAG, "Learned personal relationship: $name is $relation")
+                    Log.i(TAG, "Learned a personal relationship preference")
                 }
             }
 
@@ -407,7 +411,7 @@ class MemoryManager(
                         key = "pref_${topic.take(20)}",
                         value = prefValue
                     )
-                    Log.i(TAG, "Learned general preference: $topic -> $prefValue")
+                    Log.i(TAG, "Learned general preference category: $topic")
                 }
             }
         }

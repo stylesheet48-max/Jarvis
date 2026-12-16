@@ -118,6 +118,10 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
 
         data class ExtractedOtp(val code: String, val timestamp: Long, val senderPkg: String)
+        // Notification OTP access is opt-in only. Keep disabled until the user enables
+        // a dedicated privacy control in Settings.
+        @Volatile
+        var otpAssistEnabled: Boolean = false
         @Volatile
         var latestExtractedOtp: ExtractedOtp? = null
 
@@ -126,6 +130,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             if (System.currentTimeMillis() - otp.timestamp < 120_000L) { // valid for 2 minutes
                 return otp.code
             }
+            latestExtractedOtp = null
             return null
         }
 
@@ -311,17 +316,19 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
 
         // Auto-extract incoming OTP / verification codes from notifications (SMS, WhatsApp, banking)
-        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+        if (otpAssistEnabled && event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             try {
                 val texts = event.text
                 val fullText = texts.joinToString(" ")
                 if (fullText.isNotBlank()) {
                     val otpRegex = Regex("""\b(?:OTP|code|verification|passcode|is|pin|password)[^\d]*(\d{4,8})\b""", RegexOption.IGNORE_CASE)
-                    val match = otpRegex.find(fullText) ?: Regex("""\b(\d{4,6})\b""").find(fullText)
+                    // Only accept explicitly labelled verification codes. Do not harvest arbitrary
+                    // 4-6 digit numbers from banking, chat, or other notification content.
+                    val match = otpRegex.find(fullText)
                     if (match != null) {
                         val code = match.groupValues.lastOrNull { it.isNotBlank() && it.all { c -> c.isDigit() } }
                         if (code != null && code.length in 4..8) {
-                            Log.i(TAG, "Auto-detected incoming OTP/code from notification ($pkg): $code")
+                            // Never write one-time codes or their notification content to Logcat.
                             latestExtractedOtp = ExtractedOtp(code, System.currentTimeMillis(), pkg)
                         }
                     }

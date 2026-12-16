@@ -12,7 +12,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: build-debug-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -33,8 +37,47 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+      # Maven Central can temporarily return HTTP 429 when GitHub-hosted
+      # runners resolve many Android/Gradle dependencies in parallel.
+      # Retry the build with a backoff; Gradle keeps successful downloads
+      # in its cache so a retry does not need to download everything again.
+      - name: Test, lint, and build Debug APK (retry transient repository errors)
+        shell: bash
+        run: |
+          set -uo pipefail
+          max_attempts=4
+          for attempt in $(seq 1 "$max_attempts"); do
+            echo "::group::Gradle build attempt $attempt/$max_attempts"
+            if ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon --stacktrace --max-workers=2 2>&1 | tee gradle-build.log; then
+              echo "::endgroup::"
+              exit 0
+            else
+              status=${PIPESTATUS[0]}
+              echo "::endgroup::"
+              if ! grep -Eiq "HTTP 429|Too Many Requests|Could not GET|Could not resolve|UnknownHostException|Connection timed out|Temporary failure in name resolution|Read timed out" gradle-build.log; then
+                echo "Gradle failed for a non-transient reason; not retrying (exit code $status)." >&2
+                exit "$status"
+              fi
+              if [ "$attempt" -eq "$max_attempts" ]; then
+                echo "Gradle dependency resolution failed after $max_attempts attempts (exit code $status)." >&2
+                exit "$status"
+              fi
+              delay=$((attempt * 30))
+              echo "Transient dependency/network failure. Retrying in ${delay}s..."
+              sleep "$delay"
+            fi
+          done
+
+      - name: Upload Android lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-lint-reports
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -44,14 +87,3 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish Direct OTA GitHub Release
-        if: github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release delete latest --yes 2>/dev/null || true
-          git tag -d latest 2>/dev/null || true
-          git push origin :refs/tags/latest 2>/dev/null || true
-          gh release create latest app/build/outputs/apk/debug/app-debug.apk \
-            --title "JARVIS Assistant (Latest OTA Build)" \
-            --notes "Automated rolling OTA build from commit ${{ github.sha }}. Direct in-place installable APK."

@@ -162,6 +162,7 @@ class UpdatesFragment : Fragment() {
                     context = requireContext(),
                     scope = viewLifecycleOwner.lifecycleScope,
                     downloadUrl = update.downloadUrl,
+                    sha256Url = update.sha256Url,
                     onProgress = { progress ->
                         progressBar.progress = progress
                         tvStatus.text = "Downloading update: $progress%"
@@ -185,9 +186,9 @@ class UpdatesFragment : Fragment() {
                 AppUpdateManager.checkForUpdate(viewLifecycleOwner.lifecycleScope) { result ->
                     btnAction.isEnabled = true
                     result.onSuccess { info ->
-                        if (info != null && info.downloadUrl.isNotBlank()) {
+                        if (info != null && info.downloadUrl.isNotBlank() && info.isNewer) {
                             latestUpdate = info
-                            tvStatus.text = "✓ New update ready: ${info.tagName}\nDirect in-place update will retain all your data."
+                            tvStatus.text = "✓ New signed update ready: ${info.tagName}\nDirect in-place update will retain all your data."
                             btnAction.text = "DOWNLOAD & INSTALL UPDATE"
                         } else {
                             tvStatus.text = "✓ JARVIS is up to date! (v${BuildConfig.VERSION_NAME})"

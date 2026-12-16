@@ -2,28 +2,34 @@ package com.jarvis.assistant.security
 
 import android.app.AlertDialog
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
-import java.security.MessageDigest
+import com.jarvis.assistant.BuildConfig
 import kotlin.system.exitProcess
 
 /**
  * JARVIS ASSISTANT — SECURITY MODULE
  * Developer       : Mahesh Sir (@_mahesh_356)
  * Copyright © 2026: Mahesh Sir. All Rights Reserved.
- * GitHub          : https://github.com/zoya-ai-356/Jarvis
+ * GitHub          : https://github.com/stylesheet48-max/Jarvis
  */
 object SecurityManager {
 
-    const val DEVELOPER_NAME    = "Mahesh Sir"
-    const val COPYRIGHT_NOTICE  = "Copyright © 2026 Mahesh Sir. All Rights Reserved."
-    const val GITHUB_REPO       = "https://github.com/zoya-ai-356/Jarvis"
-    const val INSTAGRAM_HANDLE  = "@_mahesh_356"
+    val DEVELOPER_NAME: String get() = BuildConfig.DEVELOPER_NAME
+    val COPYRIGHT_NOTICE: String get() = "Copyright © 2026 ${BuildConfig.COPYRIGHT_OWNER}. All Rights Reserved."
+    const val GITHUB_REPO = "https://github.com/stylesheet48-max/Jarvis"
+    const val INSTAGRAM_HANDLE = "@_mahesh_356"
 
     private const val EXPECTED_PACKAGE = "com.jarvis.assistant"
 
     fun verify(context: Context) {
         checkPackageName(context)
+        if (!AppIdentityVerifier.isTrustedRelease(context)) {
+            showTamperAlert(
+                context,
+                "Publisher Verification Failed",
+                "This JARVIS build does not match the configured release signing certificate.\n\n" +
+                    "Download the official APK from:\n$GITHUB_REPO"
+            )
+        }
     }
 
     private fun checkPackageName(context: Context) {
@@ -36,48 +42,6 @@ object SecurityManager {
                 "Found   : ${context.packageName}\n\n" +
                 "The app will now close. Please download the official version from:\n$GITHUB_REPO"
             )
-        }
-    }
-
-    @Suppress("unused")
-    private fun checkSignature(context: Context) {
-        val EXPECTED_SHA256 = "PASTE_YOUR_APK_SHA256_FINGERPRINT_HERE"
-
-        val actual = getApkSignatureSha256(context) ?: run {
-            showTamperAlert(context, "Verification Failed", "Unable to verify app authenticity. Closing.")
-            return
-        }
-        if (!actual.equals(EXPECTED_SHA256, ignoreCase = true)) {
-            showTamperAlert(
-                context,
-                "Tampered APK Detected",
-                "This APK has been re-signed or modified.\n\n" +
-                "$DEVELOPER_NAME only distributes APKs signed with the original certificate.\n\n" +
-                "Download the official APK from:\n$GITHUB_REPO"
-            )
-        }
-    }
-
-    private fun getApkSignatureSha256(context: Context): String? {
-        return try {
-            val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val info = context.packageManager.getPackageInfo(
-                    context.packageName, PackageManager.GET_SIGNING_CERTIFICATES
-                )
-                info.signingInfo?.apkContentsSigners
-            } else {
-                @Suppress("DEPRECATION")
-                val info = context.packageManager.getPackageInfo(
-                    context.packageName, PackageManager.GET_SIGNATURES
-                )
-                info.signatures
-            }
-            val firstSig = sigs?.firstOrNull() ?: return null
-            val md = MessageDigest.getInstance("SHA-256")
-            val digest = md.digest(firstSig.toByteArray())
-            digest.joinToString(":") { "%02X".format(it) }
-        } catch (e: Exception) {
-            null
         }
     }
 
