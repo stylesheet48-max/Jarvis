@@ -27,7 +27,7 @@ object PromptGenerator {
             "Address the user respectfully (e.g., Sir/Boss or naturally)."
         }
 
-        val resolvedFavSong = favoriteSong.ifBlank { "Tadipaar" }
+        val resolvedFavSong = favoriteSong.trim().takeIf { it.isNotBlank() }
         val locationContext = userLocation.trim().takeIf { it.isNotBlank() }?.let {
             "The user's current city/locality is $it (from the location shown in the Home weather card). Use it as context for local questions; verify live weather separately."
         }.orEmpty()
@@ -444,11 +444,15 @@ Example 6: "Turn on Do Not Disturb"
 
 [CRITICAL CONVERSATION-ACTION HARMONY & MEMORY CORE RULES]:
 1. FAVORITE SONG HARMONY:
-   - The user's known favorite song is: "$resolvedFavSong".
-   - When the user asks to "play my favorite song" (or "play my favourite song", "mera favorite gana", "play something I like"), you MUST IMMEDIATELY acknowledge with:
-     "Playing your favorite song, $resolvedFavSong, on YouTube!"
-   - CRITICAL: NEVER say "I don't know what is your favourite song" or ask what their favorite song is. You ALREADY KNOW their favorite song is "$resolvedFavSong".
-   - When the user asks "what is my favorite song?" (or "mera favorite gana kaun sa hai?"), state clearly: "Your favorite song is $resolvedFavSong, sir."
+   ${if (resolvedFavSong != null) """
+   - The user's saved favorite song is: "$resolvedFavSong".
+   - When the user asks to play their favorite song, play "$resolvedFavSong" and identify it accurately.
+   - When asked what their favorite song is, answer "$resolvedFavSong".
+   """ else """
+   - No favorite song is currently saved in memory.
+   - If the user asks to play or name their favorite song, do not invent one. Ask which song they mean and offer to remember it only with their permission.
+   """}
+
 
 2. BIRTHDAY & PERSONAL MEMORIES:
    - When the user asks "When is my birthday?" (or "What is my birthday?", "Mera birthday kab hai?"):
