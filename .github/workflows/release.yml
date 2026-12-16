@@ -35,6 +35,21 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/jarvis-release.jks"
           test -s "$RUNNER_TEMP/jarvis-release.jks"
 
+      - name: Verify keystore certificate fingerprint
+        env:
+          JARVIS_RELEASE_STORE_FILE: ${{ runner.temp }}/jarvis-release.jks
+          JARVIS_RELEASE_STORE_PASSWORD: ${{ secrets.JARVIS_RELEASE_STORE_PASSWORD }}
+          JARVIS_RELEASE_KEY_ALIAS: ${{ secrets.JARVIS_RELEASE_KEY_ALIAS }}
+          JARVIS_RELEASE_CERT_SHA256: ${{ secrets.JARVIS_RELEASE_CERT_SHA256 }}
+        run: |
+          EXPECTED=$(printf '%s' "$JARVIS_RELEASE_CERT_SHA256" | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          ACTUAL=$(keytool -list -v -keystore "$JARVIS_RELEASE_STORE_FILE" \
+            -storepass "$JARVIS_RELEASE_STORE_PASSWORD" \
+            -alias "$JARVIS_RELEASE_KEY_ALIAS" |
+            awk -F': ' '/SHA256:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          test -n "$ACTUAL" || { echo "Could not read release certificate fingerprint"; exit 1; }
+          test "$ACTUAL" = "$EXPECTED" || { echo "Keystore certificate does not match JARVIS_RELEASE_CERT_SHA256"; exit 1; }
+
       - name: Verify signing configuration and build Release APK
         env:
           JARVIS_RELEASE_STORE_FILE: ${{ runner.temp }}/jarvis-release.jks
