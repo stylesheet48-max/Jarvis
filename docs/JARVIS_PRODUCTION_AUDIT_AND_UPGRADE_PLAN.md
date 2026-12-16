@@ -49,6 +49,7 @@ Additional audit correction:
 5. Reject Debug APKs as OTA packages.
 6. Require a signed Release APK and a SHA-256 sidecar before install.
 7. Verify downloaded APK SHA-256 before launching Package Installer.
+8. Restrict both APK and checksum downloads to exact official GitHub release asset URLs, with regression tests.
 8. Debug CI runs `testDebugUnitTest`, `lintDebug`, and `assembleDebug`.
 9. Production releases are built only from version tags (`v*`) and require keystore/signing secrets.
 10. Add tests for semantic version comparison.
