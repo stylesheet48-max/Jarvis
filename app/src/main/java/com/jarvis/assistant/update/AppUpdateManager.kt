@@ -119,7 +119,7 @@ object AppUpdateManager {
 
     private fun isRemoteVersionNewer(remoteTag: String, installedVersion: String): Boolean {
         fun components(value: String): List<Int>? {
-            val match = Regex("""(?:^|[^0-9])(\\d+(?:\\.\\d+){1,3})(?:$|[^0-9])""").find(value) ?: return null
+            val match = Regex("""(?:^|[^0-9])(\d+(?:\.\d+){1,3})(?:$|[^0-9])""").find(value) ?: return null
             return match.groupValues[1].split(".").mapNotNull { it.toIntOrNull() }
                 .takeIf { it.isNotEmpty() }
         }
