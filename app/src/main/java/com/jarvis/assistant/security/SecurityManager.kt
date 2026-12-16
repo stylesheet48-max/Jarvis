@@ -9,7 +9,7 @@ import kotlin.system.exitProcess
  * JARVIS ASSISTANT — SECURITY MODULE
  * Developer       : Mahesh Sir (@_mahesh_356)
  * Copyright © 2026: Mahesh Sir. All Rights Reserved.
- * GitHub          : https://github.com/zoya-ai-356/Jarvis
+ * GitHub          : https://github.com/stylesheet48-max/Jarvis
  */
 object SecurityManager {
 
