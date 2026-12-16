@@ -3,7 +3,7 @@
 **Audit branch:** `audit/security-hardening`  
 **Baseline:** `main` at `de862b5b1e7375a835ce21bcd8f2a9bfa22edcbf`  
 **Audit date:** 2026-12-16  
-**Status:** Static source review in progress; CI validation required before merge.
+**Status:** Static source review in progress; CI validation required before merge. Latest additions include multi-agent orchestration primitives, memory JSON export/clear controls, credential exclusion tests, and lint-report artifact capture.
 
 ## 1. Scope and evidence
 
