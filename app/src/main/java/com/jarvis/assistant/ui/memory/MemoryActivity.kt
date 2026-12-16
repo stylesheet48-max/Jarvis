@@ -1,5 +1,6 @@
 package com.jarvis.assistant.ui.memory
 
+import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -10,6 +11,7 @@ import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
@@ -21,6 +23,8 @@ import com.jarvis.assistant.data.memory.MemoryEntity
 import com.jarvis.assistant.databinding.ActivityMemoryBinding
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 
 class MemoryActivity : AppCompatActivity() {
@@ -32,6 +36,12 @@ class MemoryActivity : AppCompatActivity() {
     private var allMemories: List<MemoryEntity> = emptyList()
     private var selectedCategory: String = "All"
     private var searchQuery: String = ""
+
+    private val exportMemoriesLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri != null) exportMemories(uri)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         com.jarvis.assistant.util.ThemeManager.applyTheme(this)
@@ -50,6 +60,10 @@ class MemoryActivity : AppCompatActivity() {
     private fun setupToolbar() {
         binding.btnBack.setOnClickListener { finish() }
         binding.btnAddMemory.setOnClickListener { showAddMemoryDialog() }
+        binding.btnExportMemories.setOnClickListener {
+            exportMemoriesLauncher.launch("jarvis-memories-${System.currentTimeMillis()}.json")
+        }
+        binding.btnClearAllMemories.setOnClickListener { confirmClearAllMemories() }
     }
 
     private fun setupRecyclerView() {
@@ -141,6 +155,58 @@ class MemoryActivity : AppCompatActivity() {
         } else {
             binding.tvNoMemories.visibility = View.GONE
         }
+    }
+
+
+    private fun exportMemories(uri: Uri) {
+        lifecycleScope.launch {
+            try {
+                val memories = memoryRepo.getAllMemories()
+                val json = JSONArray().apply {
+                    memories.forEach { memory ->
+                        put(JSONObject().apply {
+                            put("id", memory.id)
+                            put("category", memory.category)
+                            put("key", memory.key)
+                            put("value", memory.value)
+                            put("rawText", memory.rawText)
+                            put("timestamp", memory.timestamp)
+                        })
+                    }
+                }
+                val output = contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Could not open the selected export destination")
+                output.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    writer.write(json.toString(2))
+                }
+                Toast.makeText(this@MemoryActivity, "Exported ${memories.size} memories", Toast.LENGTH_LONG).show()
+            } catch (error: Exception) {
+                Toast.makeText(
+                    this@MemoryActivity,
+                    "Memory export failed: ${error.message ?: "unknown error"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun confirmClearAllMemories() {
+        val count = allMemories.size
+        if (count == 0) {
+            Toast.makeText(this, "There are no saved memories to clear", Toast.LENGTH_SHORT).show()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Clear all memories?")
+            .setMessage("This permanently deletes all $count saved memories from this device. Export a backup first if you may need them later.")
+            .setPositiveButton("DELETE ALL") { _, _ ->
+                lifecycleScope.launch {
+                    memoryRepo.clearAll()
+                    Toast.makeText(this@MemoryActivity, "All saved memories deleted", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("CANCEL", null)
+            .show()
     }
 
     private fun showAddMemoryDialog() {
