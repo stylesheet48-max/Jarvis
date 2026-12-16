@@ -45,7 +45,7 @@ This is not a claim that every source line has been manually reviewed or that ev
 7. Verify downloaded APK SHA-256 before launching Package Installer.
 8. Debug CI runs `testDebugUnitTest`, `lintDebug`, and `assembleDebug`.
 9. Production releases are built only from version tags (`v*`) and require keystore/signing secrets.
-10. Add tests for semantic version comparison.\n11. Redact personal memory values from Logcat.\n12. Redact raw user speech, assistant output, and command text from conversation-service logs.
+10. Add tests for semantic version comparison.\n11. Redact personal memory values from Logcat.\n12. Redact raw user speech, assistant output, and command text from conversation-service logs.\n13. Add user-controlled JSON export and clear-all controls to the memory screen.\n14. Add a dependency-aware multi-agent orchestration core with explicit approval and failure gates, plus unit tests.
 
 ## 4. Release setup required
 
@@ -70,9 +70,9 @@ The feature ideas below are tracked as product work. They are not represented as
 
 | Feature | Priority | Delivery scope / acceptance criteria |
 |---|---|---|
-| Multi-agent intelligence | P1 | Agent roles, task decomposition, shared context, delegation, conflict resolution, final synthesis, per-agent audit trail. |
+| Multi-agent intelligence | P1 | **Core implemented in this branch:** typed agent roles, dependency-validated task graph, sequential delegation through an `AgentWorker` adapter, dependency result sharing, failure propagation, user approval gate, and execution records. Remaining: connect real model/provider adapters, persist runs, add UI, and parallel execution with resource limits. |
 | Computer-use agent | P1 | Screenshot grounding, UI element targeting, action allowlist, user confirmation for sensitive actions, rollback/stop control, postcondition verification. |
-| Advanced memory | P1 | Short/long-term memory, source and confidence, semantic retrieval, retention expiry, user review/edit/export/delete, sensitive-data exclusions. |
+| Advanced memory | P1 | **Partially implemented in this branch:** user-triggered JSON export and explicit clear-all control added to Memory screen; existing review/edit/delete-one remains. Remaining: source/confidence metadata, semantic retrieval, retention expiry, encryption at rest for database facts, and sensitive-data exclusions. |
 | Hybrid offline AI | P2 | Local lightweight model/commands, online model fallback, explicit routing, offline status, bounded local resource use. |
 | Automation Studio | P1 | Visual workflows, triggers, conditions, actions, variables, dry-run, permission checks, execution history, pause/resume. |
 | Security Center | P1 | Permission inventory, active-access indicator, privacy events, per-feature toggles, sensitive-app exclusions, emergency stop. |
