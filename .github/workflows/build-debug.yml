@@ -48,18 +48,22 @@ jobs:
           max_attempts=4
           for attempt in $(seq 1 "$max_attempts"); do
             echo "::group::Gradle build attempt $attempt/$max_attempts"
-            if ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon --stacktrace --max-workers=2; then
+            if ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon --stacktrace --max-workers=2 2>&1 | tee gradle-build.log; then
               echo "::endgroup::"
               exit 0
             else
-              status=$?
+              status=${PIPESTATUS[0]}
               echo "::endgroup::"
+              if ! grep -Eiq "HTTP 429|Too Many Requests|Could not GET|Could not resolve|UnknownHostException|Connection timed out|Temporary failure in name resolution|Read timed out" gradle-build.log; then
+                echo "Gradle failed for a non-transient reason; not retrying (exit code $status)." >&2
+                exit "$status"
+              fi
               if [ "$attempt" -eq "$max_attempts" ]; then
-                echo "Gradle build failed after $max_attempts attempts (exit code $status)." >&2
+                echo "Gradle dependency resolution failed after $max_attempts attempts (exit code $status)." >&2
                 exit "$status"
               fi
               delay=$((attempt * 30))
-              echo "Gradle build failed. Retrying in ${delay}s to recover from transient Maven/Google repository throttling..."
+              echo "Transient dependency/network failure. Retrying in ${delay}s..."
               sleep "$delay"
             fi
           done
