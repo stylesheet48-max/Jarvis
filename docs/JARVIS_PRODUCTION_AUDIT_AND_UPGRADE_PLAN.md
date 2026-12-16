@@ -27,7 +27,7 @@ This is not a claim that every source line has been manually reviewed or that ev
 | High | OTA download had no independent artifact checksum verification. | `AppUpdateManager.kt` | Updater now requires `app-release.apk` plus `app-release.apk.sha256` and verifies SHA-256 before opening Android Package Installer. |
 | High | Gemini Live API key is included in the WebSocket URL query string. | `GeminiLiveWebSocket.kt` | Open: verify the currently supported Gemini Live authentication flow before changing it. Do not switch to an Authorization header without API confirmation. Ensure request URLs are never logged. |
 | High | Accessibility service requests broad event/window/screenshot capabilities. | Manifest and accessibility service XML | Open: implement per-capability controls, clear just-in-time disclosure, sensitive-app exclusions, visible pause/kill switch, and data minimization. |
-| High | Long-term memory code has been observed logging saved fact text. | `MemoryManager.kt` | Open: remove raw fact logging; add review/edit/export/delete and retention controls; prevent sensitive data from being stored by default. |
+| High | Long-term memory code logged saved fact text and inferred personal details. | `MemoryManager.kt` | This branch redacts saved fact values from Logcat. Open: add review/edit/export/delete and retention controls; prevent sensitive data from being stored by default. |
 | Medium | Agent action verification can treat any UI change as insufficient without checking the requested postcondition. | `ActionVerifier.kt` | Open: verify expected destination/state and add deterministic tests for success, failure, timeout, and ambiguous transitions. |
 | Medium | Prompt construction is concentrated in a very large generator and includes fixed identity/default assumptions. | `PromptGenerator.kt` | Open: split system policy, persona, tool instructions, user preferences, and task context into independently testable prompt modules. |
 | Medium | Existing audit documents may describe an older repository state. | Existing audit/test markdown files versus current manifest/source | Open: regenerate reports from the current commit and attach reproducible test evidence. |
@@ -44,7 +44,7 @@ This is not a claim that every source line has been manually reviewed or that ev
 7. Verify downloaded APK SHA-256 before launching Package Installer.
 8. Debug CI runs `testDebugUnitTest`, `lintDebug`, and `assembleDebug`.
 9. Production releases are built only from version tags (`v*`) and require keystore/signing secrets.
-10. Add tests for semantic version comparison.
+10. Add tests for semantic version comparison.\n11. Redact personal memory values from Logcat.
 
 ## 4. Release setup required
 
