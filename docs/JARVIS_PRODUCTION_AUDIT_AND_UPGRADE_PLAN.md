@@ -36,6 +36,12 @@ This is not a claim that every source line has been manually reviewed or that ev
 
 ## 3. Changes made in this branch
 
+Additional audit correction:
+- Removed the hard-coded `Tadipaar` fallback that caused JARVIS to claim an unsaved favorite song as a known user preference.
+- Corrected the stale `zoya-ai-356/Jarvis` repository URL in developer identity metadata.
+- Added regression tests to ensure an absent favorite song is never invented.
+
+
 1. Stop writing OTP values to Logcat and stop extracting arbitrary numeric strings.
 2. Disable notification OTP collection by default until an explicit privacy control is implemented.
 3. Preserve the legacy API key if encrypted storage cannot be initialized.
