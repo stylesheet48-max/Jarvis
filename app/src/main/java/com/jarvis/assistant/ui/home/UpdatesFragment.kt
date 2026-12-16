@@ -162,6 +162,7 @@ class UpdatesFragment : Fragment() {
                     context = requireContext(),
                     scope = viewLifecycleOwner.lifecycleScope,
                     downloadUrl = update.downloadUrl,
+                    sha256Url = update.sha256Url,
                     onProgress = { progress ->
                         progressBar.progress = progress
                         tvStatus.text = "Downloading update: $progress%"
