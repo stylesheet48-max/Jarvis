@@ -118,6 +118,10 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
 
         data class ExtractedOtp(val code: String, val timestamp: Long, val senderPkg: String)
+        // Notification OTP access is opt-in only. Keep disabled until the user enables
+        // a dedicated privacy control in Settings.
+        @Volatile
+        var otpAssistEnabled: Boolean = false
         @Volatile
         var latestExtractedOtp: ExtractedOtp? = null
 
@@ -312,7 +316,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
 
         // Auto-extract incoming OTP / verification codes from notifications (SMS, WhatsApp, banking)
-        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+        if (otpAssistEnabled && event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             try {
                 val texts = event.text
                 val fullText = texts.joinToString(" ")
