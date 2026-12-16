@@ -80,7 +80,7 @@ object AppUpdateManager {
                     for (assetElement in assetsArray) {
                         val assetObj = assetElement.asJsonObject
                         val name = assetObj.get("name")?.asString.orEmpty()
-                        if (name.endsWith(".apk", ignoreCase = true)) {
+                        if (name.equals("app-release.apk", ignoreCase = true)) {
                             apkDownloadUrl = assetObj.get("browser_download_url")?.asString.orEmpty()
                             apkSizeBytes = assetObj.get("size")?.asLong ?: 0L
                             break
@@ -88,12 +88,13 @@ object AppUpdateManager {
                     }
                 }
 
+                // Only signed production APKs are eligible for in-app updates. Debug APKs
+                // must never be offered as production OTA packages.
                 if (apkDownloadUrl.isBlank()) {
-                    apkDownloadUrl = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest/download/app-debug.apk"
+                    withContext(Dispatchers.Main) { onResult(Result.success(null)) }
+                    return@launch
                 }
-
-                // Check if release is newer
-                val isNewer = true // Rolling builds always allow direct refresh/update
+                val isNewer = isRemoteVersionNewer(tagName, BuildConfig.VERSION_NAME)
 
                 val updateInfo = UpdateInfo(
                     tagName = tagName,
@@ -114,6 +115,22 @@ object AppUpdateManager {
                 }
             }
         }
+    }
+
+    private fun isRemoteVersionNewer(remoteTag: String, installedVersion: String): Boolean {
+        fun components(value: String): List<Int>? {
+            val match = Regex("""(?:^|[^0-9])(\\d+(?:\\.\\d+){1,3})(?:$|[^0-9])""").find(value) ?: return null
+            return match.groupValues[1].split(".").mapNotNull { it.toIntOrNull() }
+                .takeIf { it.isNotEmpty() }
+        }
+        val remote = components(remoteTag) ?: return false
+        val installed = components(installedVersion) ?: return false
+        for (index in 0 until maxOf(remote.size, installed.size)) {
+            val left = remote.getOrElse(index) { 0 }
+            val right = installed.getOrElse(index) { 0 }
+            if (left != right) return left > right
+        }
+        return false
     }
 
     fun canRequestPackageInstalls(context: Context): Boolean {
