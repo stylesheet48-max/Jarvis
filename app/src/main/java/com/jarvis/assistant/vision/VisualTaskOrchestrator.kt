@@ -603,26 +603,28 @@ class VisualTaskOrchestrator(
         // When Screen Share is active, Gemini can pass normalized coordinates (0-1000)
         // to directly tap any visual button, icon, or element with physical precision!
         if (x != null && y != null && x in 0..1000 && y in 0..1000 && screenCaptureManager.isSharing.value) {
-            val dm = DisplayMetrics()
-            val windowManager = service.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-            @Suppress("DEPRECATION")
-            windowManager?.defaultDisplay?.getRealMetrics(dm)
-            if (dm.widthPixels <= 0 || dm.heightPixels <= 0) {
-                dm.setTo(service.resources.displayMetrics)
+            val screenBounds = resolveScreenBounds(service)
+            if (!screenCaptureManager.matchesCurrentOrientation(screenBounds.width(), screenBounds.height())) {
+                return@withContext TaskActionResult(
+                    success = false,
+                    message = "Screen orientation changed since the last captured frame. Wait for a fresh frame and retry the tap.",
+                    currentStateSummary = captureCurrentStateSummary(service),
+                    verified = false
+                )
             }
-            var physicalX = (x / 1000f) * dm.widthPixels
-            var physicalY = (y / 1000f) * dm.heightPixels
+            var (physicalX, physicalY) = mapNormalizedToScreen(screenBounds, x, y)
 
             val rootBeforeVisualTap = service.getActiveRootNode()
             val elementsBeforeVisualTap = groundingEngine.scanScreen(rootBeforeVisualTap)
+            val targetWords = targetName.lowercase(Locale.ROOT)
+                .replace("\\b(icon|button|item|the|on|screen)\\b".toRegex(), " ")
+                .split(Regex("[^a-z0-9]+"))
+                .filter { it.length >= 3 }
+
             val hitElement = elementsBeforeVisualTap
                 .filter { it.isClickable && it.bounds.contains(physicalX.toInt(), physicalY.toInt()) }
                 .minByOrNull { it.bounds.width().toLong() * it.bounds.height().toLong() }
             if (hitElement != null && hitElement.hasTextOrDesc) {
-                val targetWords = targetName.lowercase(Locale.ROOT)
-                    .replace("\\b(icon|button|item|the|on|screen)\\b".toRegex(), " ")
-                    .split(Regex("[^a-z0-9]+"))
-                    .filter { it.length >= 3 }
                 val hitLabel = hitElement.primaryLabel.lowercase(Locale.ROOT)
                 val labelAgrees = targetWords.isEmpty() || targetWords.any { hitLabel.contains(it) } ||
                     targetName.lowercase(Locale.ROOT).contains(hitLabel)
@@ -636,6 +638,31 @@ class VisualTaskOrchestrator(
                 // Snap to the current clickable target's accessibility bounds rather than the model's estimated point.
                 physicalX = hitElement.bounds.exactCenterX()
                 physicalY = hitElement.bounds.exactCenterY()
+            } else {
+                // Snap slightly off-center visual taps on icon buttons to the nearest clickable element within ~42dp.
+                val snapRadiusPx = 42f * service.resources.displayMetrics.density
+                val maxDistSq = snapRadiusPx * snapRadiusPx
+                val snapCandidate = hitElement ?: elementsBeforeVisualTap
+                    .filter { it.isClickable && it.bounds.width() > 0 && it.bounds.height() > 0 }
+                    .mapNotNull { el ->
+                        val dx = el.bounds.exactCenterX() - physicalX
+                        val dy = el.bounds.exactCenterY() - physicalY
+                        val distSq = dx * dx + dy * dy
+                        if (distSq <= maxDistSq) el to distSq else null
+                    }
+                    .minByOrNull { it.second }
+                    ?.first
+                if (snapCandidate != null && screenBounds.contains(snapCandidate.bounds.centerX(), snapCandidate.bounds.centerY())) {
+                    val candidateLabel = snapCandidate.primaryLabel.lowercase(Locale.ROOT)
+                    val canSnap = !snapCandidate.hasTextOrDesc || targetWords.isEmpty() ||
+                        targetWords.any { candidateLabel.contains(it) } ||
+                        targetName.lowercase(Locale.ROOT).contains(candidateLabel)
+                    if (canSnap) {
+                        Log.i(TAG, "Snapping visual tap ($physicalX, $physicalY) -> clickable '${snapCandidate.primaryLabel}' center (${snapCandidate.bounds.exactCenterX()}, ${snapCandidate.bounds.exactCenterY()})")
+                        physicalX = snapCandidate.bounds.exactCenterX()
+                        physicalY = snapCandidate.bounds.exactCenterY()
+                    }
+                }
             }
 
             val rootPkg = service.getActiveRootNode()?.packageName?.toString() ?: ""
@@ -669,33 +696,11 @@ class VisualTaskOrchestrator(
                 return@withContext TaskActionResult(true, "Already tapped at this location. Waiting for UI update.")
             }
 
-            val isSubmitIntent = targetLower.contains("generate") || targetLower.contains("submit") ||
-                    targetLower.contains("arrow") || targetLower.contains("create") || targetLower.contains("enter") || targetLower.contains("send")
-
-            // Snap to exact Google Flow arrow button if target is submit/generate or coordinates are in the bottom-right action bar
-            // Only in a browser, and NEVER while the keyboard is open (the fixed spot is then the keyboard's Enter key).
-            if ((isSubmitIntent || (x >= 800 && y >= 880)) && !service.isKeyboardVisible()) {
-                if (isBrowser) {
-                    val wm = service.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-                    val realDm = DisplayMetrics()
-                    @Suppress("DEPRECATION")
-                    wm?.defaultDisplay?.getRealMetrics(realDm) ?: run {
-                        realDm.widthPixels = dm.widthPixels
-                        realDm.heightPixels = 2408
-                    }
-                    val exactArrowX = realDm.widthPixels * 0.9333f // Exactly 1008 on 1080p
-                    val exactArrowY = realDm.heightPixels * 0.9440f // Exactly 2273 on 2408p
-                    Log.i(TAG, "Snapping Generate/Submit arrow click from ($physicalX, $physicalY) -> exact button center ($exactArrowX, $exactArrowY)")
-                    physicalX = exactArrowX
-                    physicalY = exactArrowY
-                }
-            }
-
             lastClickTimestamp = System.currentTimeMillis()
             lastClickPhysicalX = physicalX
             lastClickPhysicalY = physicalY
 
-            Log.i(TAG, "Direct visual tap at normalized ($x, $y) -> physical ($physicalX, $physicalY)")
+            Log.i(TAG, "Direct visual tap at normalized ($x, $y) -> physical ($physicalX, $physicalY) in bounds $screenBounds")
             val preTapSignature = com.jarvis.assistant.automation.agent.ScreenSignatureCalculator.computeSignature(rootBeforeVisualTap)
             AgentTaskEngine.setState(AgentTaskEngine.State.ACTING)
             val clicked = mutateUi("visual-click:$targetName") { service.clickAt(physicalX, physicalY) }
@@ -1179,10 +1184,14 @@ class VisualTaskOrchestrator(
             Log.i(TAG, "Using real input bounds $realInputRect (ignoring model coordinates x=$x y=$y)")
         } else if (x != null && y != null && x in 0..1000 && y in 0..1000 &&
             (!(isGoogleFlowPage || isGoogleAiStudioPage) || screenCaptureManager.hasRecentFrame())) {
-            val dm = service.resources.displayMetrics
-            val physicalX = (x / 1000f) * dm.widthPixels
-            val physicalY = (y / 1000f) * dm.heightPixels
-            targetRect = Rect((physicalX - 40).toInt(), (physicalY - 30).toInt(), (physicalX + 40).toInt(), (physicalY + 30).toInt())
+            val screenBounds = resolveScreenBounds(service)
+            val (physicalX, physicalY) = mapNormalizedToScreen(screenBounds, x, y)
+            targetRect = Rect(
+                (physicalX - 40).toInt().coerceAtLeast(screenBounds.left),
+                (physicalY - 30).toInt().coerceAtLeast(screenBounds.top),
+                (physicalX + 40).toInt().coerceAtMost(screenBounds.right),
+                (physicalY + 30).toInt().coerceAtMost(screenBounds.bottom)
+            )
             Log.i(TAG, "Direct visual focus at normalized ($x, $y) -> targetRect $targetRect")
         } else if (isGoogleFlowPage || isGoogleAiStudioPage) {
             val product = if (isGoogleAiStudioPage) "Google AI Studio" else "Google Flow"
@@ -1402,11 +1411,15 @@ class VisualTaskOrchestrator(
                 containerRect = matchedContainer.bounds
                 Log.i(TAG, "Scrolling strictly inside container '${matchedContainer.primaryLabel}' bounds: $containerRect")
             }
-        } else if (containerX != null && containerY != null) {
-            val dm = service.resources.displayMetrics
-            val px = (containerX / 1000f) * dm.widthPixels
-            val py = (containerY / 1000f) * dm.heightPixels
-            containerRect = Rect((px - 150).toInt(), (py - 150).toInt(), (px + 150).toInt(), (py + 150).toInt())
+        } else if (containerX != null && containerY != null && containerX in 0..1000 && containerY in 0..1000) {
+            val screenBounds = resolveScreenBounds(service)
+            val (px, py) = mapNormalizedToScreen(screenBounds, containerX, containerY)
+            containerRect = Rect(
+                (px - 150).toInt().coerceAtLeast(screenBounds.left),
+                (py - 150).toInt().coerceAtLeast(screenBounds.top),
+                (px + 150).toInt().coerceAtMost(screenBounds.right),
+                (py + 150).toInt().coerceAtMost(screenBounds.bottom)
+            )
             Log.i(TAG, "Scrolling inside coordinate-anchored container bounds: $containerRect")
         }
 
@@ -1487,9 +1500,8 @@ class VisualTaskOrchestrator(
                 service.performLongPressAtRect(target.bounds, durationMs)
             }
         } else if (x != null && y != null && x in 0..1000 && y in 0..1000) {
-            val dm = service.resources.displayMetrics
-            val px = (x / 1000f) * dm.widthPixels
-            val py = (y / 1000f) * dm.heightPixels
+            val screenBounds = resolveScreenBounds(service)
+            val (px, py) = mapNormalizedToScreen(screenBounds, x, y)
             Log.i(TAG, "Executing long press at visual coordinates ($x, $y) -> ($px, $py) (duration=${durationMs}ms)")
             ok = mutateUi("long-press:($x,$y)") {
                 service.longPressAt(px, py, durationMs)
@@ -1545,9 +1557,8 @@ class VisualTaskOrchestrator(
                 service.performDoubleTapAtRect(target.bounds)
             }
         } else if (x != null && y != null && x in 0..1000 && y in 0..1000) {
-            val dm = service.resources.displayMetrics
-            val px = (x / 1000f) * dm.widthPixels
-            val py = (y / 1000f) * dm.heightPixels
+            val screenBounds = resolveScreenBounds(service)
+            val (px, py) = mapNormalizedToScreen(screenBounds, x, y)
             Log.i(TAG, "Executing double-tap at visual coordinates ($x, $y) -> ($px, $py)")
             ok = mutateUi("double-tap:($x,$y)") {
                 service.doubleTapAt(px, py)
@@ -1587,11 +1598,9 @@ class VisualTaskOrchestrator(
         val service = JarvisAccessibilityService.instance
             ?: return@withContext TaskActionResult(false, "Accessibility Service is not running.")
 
-        val dm = service.resources.displayMetrics
-        val pStartX = (startX / 1000f) * dm.widthPixels
-        val pStartY = (startY / 1000f) * dm.heightPixels
-        val pEndX = (endX / 1000f) * dm.widthPixels
-        val pEndY = (endY / 1000f) * dm.heightPixels
+        val screenBounds = resolveScreenBounds(service)
+        val (pStartX, pStartY) = mapNormalizedToScreen(screenBounds, startX.coerceIn(0, 1000), startY.coerceIn(0, 1000))
+        val (pEndX, pEndY) = mapNormalizedToScreen(screenBounds, endX.coerceIn(0, 1000), endY.coerceIn(0, 1000))
 
         Log.i(TAG, "Executing drag-and-drop: ($startX, $startY) -> ($endX, $endY) physical: ($pStartX, $pStartY) -> ($pEndX, $pEndY)")
         val ok = mutateUi("drag-and-drop") {
@@ -1608,6 +1617,35 @@ class VisualTaskOrchestrator(
             currentStateSummary = groundingEngine.formatElementsSummary(groundingEngine.scanScreen(postRoot), postRoot),
             verified = ok
         )
+    }
+
+    /**
+     * Resolves full display bounds (including system bars) using API 30+ WindowMetrics
+     * so normalized visual coordinates match MediaProjection and Accessibility gesture space.
+     */
+    private fun resolveScreenBounds(service: JarvisAccessibilityService): Rect {
+        val windowManager = service.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && windowManager != null) {
+            val bounds = windowManager.maximumWindowMetrics.bounds
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                return Rect(bounds)
+            }
+        }
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager?.defaultDisplay?.getRealMetrics(dm)
+        if (dm.widthPixels <= 0 || dm.heightPixels <= 0) {
+            dm.setTo(service.resources.displayMetrics)
+        }
+        return Rect(0, 0, dm.widthPixels.coerceAtLeast(1), dm.heightPixels.coerceAtLeast(1))
+    }
+
+    private fun mapNormalizedToScreen(bounds: Rect, normX: Int, normY: Int): Pair<Float, Float> {
+        val maxX = (bounds.right - 1).coerceAtLeast(bounds.left).toFloat()
+        val maxY = (bounds.bottom - 1).coerceAtLeast(bounds.top).toFloat()
+        val px = (bounds.left + (normX / 1000f) * bounds.width()).coerceIn(bounds.left.toFloat(), maxX)
+        val py = (bounds.top + (normY / 1000f) * bounds.height()).coerceIn(bounds.top.toFloat(), maxY)
+        return px to py
     }
 
     /**

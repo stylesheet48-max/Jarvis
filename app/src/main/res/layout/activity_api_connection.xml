@@ -39,7 +39,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="API &amp; Connection"
-                android:textColor="@color/text_primary"
+                android:textColor="?attr/themeTextPrimary"
                 android:textSize="20sp"
                 android:fontFamily="sans-serif-medium"
                 android:textStyle="bold" />
@@ -48,7 +48,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Gemini Live WebSocket &amp; Engine"
-                android:textColor="@color/text_muted"
+                android:textColor="?attr/themeTextMuted"
                 android:textSize="12sp"
                 android:fontFamily="sans-serif" />
         </LinearLayout>
@@ -124,7 +124,7 @@
                     android:id="@+id/tvEndpointSummary"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="wss://generativelanguage.googleapis.com (Gemini 2.0 Live Protocol)"
+                    android:text="wss://generativelanguage.googleapis.com (Gemini Live Bidi WebSocket)"
                     android:textColor="?attr/themeTextMuted"
                     android:textSize="12sp"
                     android:fontFamily="sans-serif"
@@ -255,6 +255,49 @@
                 android:textStyle="bold"
                 android:layout_marginBottom="8dp" />
 
+            <!-- Auto Model Fallback Card -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:background="@drawable/bg_jarvis_card"
+                android:padding="16dp"
+                android:layout_marginBottom="12dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical"
+                    android:layout_marginEnd="12dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Auto Model Fallback"
+                        android:textColor="?attr/themeTextPrimary"
+                        android:textSize="15sp"
+                        android:fontFamily="sans-serif-medium"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvActiveAutoModel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Auto • Active: gemini-3.1-flash-live-preview"
+                        android:textColor="?attr/themeTextMuted"
+                        android:textSize="12sp"
+                        android:fontFamily="sans-serif"
+                        android:layout_marginTop="2dp" />
+                </LinearLayout>
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchAutoModelMode"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" />
+            </LinearLayout>
+
             <RadioGroup
                 android:id="@+id/rgModelGroup"
                 android:layout_width="match_parent"
@@ -267,7 +310,7 @@
                     android:id="@+id/rbModelFlashThinking"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="gemini-3.1-flash (Ultra-Low Latency Live • ~700ms Recommended)"
+                    android:text="gemini-3.1-flash-live-preview (Ultra-Low Latency Live • Recommended)"
                     android:textColor="?attr/themeTextPrimary"
                     android:textSize="13sp"
                     android:fontFamily="sans-serif-medium"
@@ -290,7 +333,21 @@
                     android:paddingTop="8dp"
                     android:paddingBottom="8dp" />
 
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:background="?attr/themeCardBorder" />
 
+                <RadioButton
+                    android:id="@+id/rbModelLive1"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="gemini-live-1 (Stable Production Live)"
+                    android:textColor="?attr/themeTextPrimary"
+                    android:textSize="13sp"
+                    android:fontFamily="sans-serif-medium"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp" />
 
                 <View
                     android:layout_width="match_parent"
@@ -301,7 +358,7 @@
                     android:id="@+id/rbModelFlash15"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="gemini-3.1-flash (Balanced Multi-Model Autonomous Agent)"
+                    android:text="gemini-3.1-flash-agent (Autonomous Agent Variant)"
                     android:textColor="?attr/themeTextPrimary"
                     android:textSize="13sp"
                     android:fontFamily="sans-serif-medium"

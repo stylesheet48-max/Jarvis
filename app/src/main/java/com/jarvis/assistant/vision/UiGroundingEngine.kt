@@ -450,11 +450,13 @@ class UiGroundingEngine {
             "bottom-left", "bottom left", "bottom-center", "bottom center", "bottom-right", "bottom right"
         )
         val combinedText = "$query $cleanStrippedQuery".lowercase(Locale.ROOT)
+        val refW = elements.maxOfOrNull { it.bounds.right }?.takeIf { it > 0 } ?: 1080
+        val refH = elements.maxOfOrNull { it.bounds.bottom }?.takeIf { it > 0 } ?: 2400
         for (spatial in spatialTerms) {
             if (combinedText.contains(spatial)) {
                 val normSpatial = spatial.replace(" ", "-")
                 val matched = elements.filter { it.isImageOrThumbnail }.firstOrNull { el ->
-                    val elSpatial = getSpatialPosition(el.bounds, 1080, 2400).lowercase(Locale.ROOT)
+                    val elSpatial = getSpatialPosition(el.bounds, refW, refH).lowercase(Locale.ROOT)
                     elSpatial == normSpatial
                 }
                 if (matched != null) return matched

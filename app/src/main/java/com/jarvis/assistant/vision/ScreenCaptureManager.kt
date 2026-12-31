@@ -79,6 +79,11 @@ class ScreenCaptureManager private constructor() {
         private set
 
     @Volatile
+    private var lastFrameWidth: Int = 0
+    @Volatile
+    private var lastFrameHeight: Int = 0
+
+    @Volatile
     private var lastFrameSignature: LongArray? = null
     private var reusableRowBuffer: ByteArray? = null
     private var reusableDestBuffer: ByteBuffer? = null
@@ -105,6 +110,15 @@ class ScreenCaptureManager private constructor() {
     fun hasRecentFrame(maxAgeMs: Long = 2_000L): Boolean =
         _isSharing.value && _hasReceivedFrame.value &&
             lastBitmapTime > 0L && System.currentTimeMillis() - lastBitmapTime <= maxAgeMs
+
+    fun matchesCurrentOrientation(screenWidth: Int, screenHeight: Int): Boolean {
+        if (screenWidth <= 0 || screenHeight <= 0) return true
+        val frameW = lastFrameWidth
+        val frameH = lastFrameHeight
+        if (frameW <= 0 || frameH <= 0) return true
+        if (frameW == frameH || screenWidth == screenHeight) return true
+        return (frameW > frameH) == (screenWidth > screenHeight)
+    }
 
     @SuppressLint("WrongConstant")
     fun startCapture(
@@ -260,6 +274,8 @@ class ScreenCaptureManager private constructor() {
                 latestBitmap = targetBmp
                 lastBitmapTime = now
                 lastFrameEpoch = currentEpoch
+                lastFrameWidth = width
+                lastFrameHeight = height
             }
             _hasReceivedFrame.value = true
 
@@ -415,6 +431,8 @@ class ScreenCaptureManager private constructor() {
 
         synchronized(bitmapLock) {
             latestBitmap = null
+            lastFrameWidth = 0
+            lastFrameHeight = 0
             reusableBitmapA?.recycle()
             reusableBitmapA = null
             reusableBitmapB?.recycle()

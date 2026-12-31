@@ -12,6 +12,9 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.jarvis.assistant.JarvisApp
 import com.jarvis.assistant.R
@@ -20,6 +23,8 @@ import com.jarvis.assistant.databinding.FragmentSettingsBinding
 import com.jarvis.assistant.ui.memory.MemoryActivity
 import com.jarvis.assistant.ui.permission.PermissionActivity
 import com.jarvis.assistant.ui.voice.VoiceEnrollmentActivity
+import com.jarvis.assistant.vision.ScreenCaptureManager
+import kotlinx.coroutines.launch
 
 class SettingsFragment : Fragment() {
 
@@ -42,6 +47,28 @@ class SettingsFragment : Fragment() {
 
         loadUserData()
         setupClickListeners()
+        observeCaptureFps()
+    }
+
+    private fun observeCaptureFps() {
+        val captureManager = ScreenCaptureManager.getInstance()
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                captureManager.measuredCaptureFps.collect { liveFps ->
+                    if (_binding == null) return@collect
+                    updateCaptureFpsLabel(liveFps)
+                }
+            }
+        }
+    }
+
+    private fun updateCaptureFpsLabel(liveFps: Float = ScreenCaptureManager.getInstance().measuredCaptureFps.value) {
+        val target = preferences.targetCaptureFps
+        binding.tvCaptureFpsValue.text = if (ScreenCaptureManager.getInstance().isScreenShareActive() && liveFps > 0f) {
+            "$target FPS target • Live: ${"%.1f".format(liveFps)} FPS"
+        } else {
+            "$target FPS target • Change-driven upload"
+        }
     }
 
     override fun onResume() {
@@ -105,12 +132,62 @@ class SettingsFragment : Fragment() {
         binding.tvCurrentPersona.text = "$currentPersona • Voice: $currentVoice"
         binding.tvProfilePersonaChip.text = currentPersona.uppercase()
 
-        // Silent Execution Mode
+        // Silent Execution Mode (avoid firing listener Toast while syncing UI state)
+        binding.switchSilentMode.setOnCheckedChangeListener(null)
         binding.switchSilentMode.isChecked = preferences.isSilentExecutionMode
+        binding.switchSilentMode.setOnCheckedChangeListener { _, isChecked ->
+            preferences.isSilentExecutionMode = isChecked
+            val msg = if (isChecked) "Silent Execution Mode Enabled" else "Silent Execution Mode Disabled"
+            Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show()
+        }
 
         // Model
-        val modelDisplay = preferences.aiModel.removePrefix("models/")
-        binding.tvCurrentModel.text = "$modelDisplay • Live WebSocket"
+        val autoMode = preferences.isAutoModelMode
+        val activeModelDisplay = (if (autoMode) preferences.lastWorkingModel else preferences.aiModel).removePrefix("models/")
+        binding.tvCurrentModel.text = if (autoMode) {
+            "Auto • $activeModelDisplay"
+        } else {
+            "$activeModelDisplay • Manual"
+        }
+
+        // Performance & Screen Control
+        binding.switchAutoModelMode.setOnCheckedChangeListener(null)
+        binding.switchAutoModelMode.isChecked = autoMode
+        binding.tvAutoModelStatus.text = if (autoMode) {
+            "Active: $activeModelDisplay (auto-fallback enabled)"
+        } else {
+            "Manual model lock • Fallback disabled"
+        }
+        binding.switchAutoModelMode.setOnCheckedChangeListener { _, isChecked ->
+            preferences.isAutoModelMode = isChecked
+            val shown = (if (isChecked) preferences.lastWorkingModel else preferences.aiModel).removePrefix("models/")
+            binding.tvAutoModelStatus.text = if (isChecked) {
+                "Active: $shown (auto-fallback enabled)"
+            } else {
+                "Manual model lock • Fallback disabled"
+            }
+            binding.tvCurrentModel.text = if (isChecked) "Auto • $shown" else "$shown • Manual"
+            Toast.makeText(
+                requireContext(),
+                if (isChecked) "Auto Model Fallback enabled" else "Manual model mode enabled",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        updateCaptureFpsLabel()
+
+        binding.switchVisualGuidanceOverlay.setOnCheckedChangeListener(null)
+        binding.switchVisualGuidanceOverlay.isChecked = preferences.isVisualGuidanceOverlayEnabled
+        binding.switchVisualGuidanceOverlay.setOnCheckedChangeListener { _, isChecked ->
+            preferences.isVisualGuidanceOverlayEnabled = isChecked
+            Toast.makeText(
+                requireContext(),
+                if (isChecked) "Visual pointer & ink overlay enabled" else "Visual pointer & ink overlay hidden",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        binding.tvSessionTimeoutValue.text = "${preferences.sessionTimeoutMinutes} minutes max live session"
 
         // Theme
         binding.tvCurrentTheme.text = when (preferences.appTheme) {
@@ -146,10 +223,17 @@ class SettingsFragment : Fragment() {
             startActivity(Intent(requireContext(), PersonaActivity::class.java))
         }
 
-        binding.switchSilentMode.setOnCheckedChangeListener { _, isChecked ->
-            preferences.isSilentExecutionMode = isChecked
-            val msg = if (isChecked) "Silent Execution Mode Enabled" else "Silent Execution Mode Disabled"
-            Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show()
+        // Section 2B: Performance & Screen Control
+        binding.rowCaptureFps.setOnClickListener {
+            showCaptureFpsDialog()
+        }
+
+        binding.rowSessionTimeout.setOnClickListener {
+            showSessionTimeoutDialog()
+        }
+
+        binding.rowShortcutsInfo.setOnClickListener {
+            showShortcutsInfoDialog()
         }
 
         // Section 2: System & Intelligence Data
@@ -206,6 +290,59 @@ class SettingsFragment : Fragment() {
         binding.tvFooterCredit.setOnClickListener {
             openUrl("https://t.me/+sYana61LvHdmZmE1")
         }
+    }
+
+    private fun showCaptureFpsDialog() {
+        val fpsOptions = intArrayOf(1, 5, 15, 30)
+        val labels = arrayOf(
+            "1 FPS (Lowest battery)",
+            "5 FPS (Balanced)",
+            "15 FPS (Recommended • Fast)",
+            "30 FPS (Maximum local smoothness)"
+        )
+        val currentIndex = fpsOptions.indexOf(preferences.targetCaptureFps).let { if (it >= 0) it else 2 }
+
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle("Local Screen Capture FPS")
+            .setSingleChoiceItems(labels, currentIndex) { dialog, which ->
+                val selected = fpsOptions[which]
+                preferences.targetCaptureFps = selected
+                ScreenCaptureManager.getInstance().setTargetCaptureFps(selected)
+                updateCaptureFpsLabel()
+                Toast.makeText(requireContext(), "Local capture set to $selected FPS", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showSessionTimeoutDialog() {
+        val minuteOptions = intArrayOf(10, 30, 60, 120)
+        val labels = arrayOf("10 minutes", "30 minutes", "60 minutes (Default)", "120 minutes")
+        val currentIndex = minuteOptions.indexOf(preferences.sessionTimeoutMinutes).let { if (it >= 0) it else 2 }
+
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle("Session Time Limit")
+            .setSingleChoiceItems(labels, currentIndex) { dialog, which ->
+                val selected = minuteOptions[which]
+                preferences.sessionTimeoutMinutes = selected
+                binding.tvSessionTimeoutValue.text = "$selected minutes max live session"
+                Toast.makeText(requireContext(), "Session limit set to $selected minutes", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showShortcutsInfoDialog() {
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle("Quick Tile & Home Widget")
+            .setMessage(
+                "• Quick Settings Tile: Pull down your notification shade, tap Edit (pencil), and drag the 'JARVIS' tile into your active tiles.\n\n" +
+                "• 1×1 Home Widget: Long-press your home screen → Widgets → JARVIS → add the Start/Stop widget for one-tap control."
+            )
+            .setPositiveButton("Got It", null)
+            .show()
     }
 
     private fun showLanguageDialog() {

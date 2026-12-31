@@ -180,7 +180,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             val bmp = captureScreenBitmap()
             if (bmp != null) {
                 try {
-                    val maxDim = 640f
+                    val maxDim = 768f
                     val scale = (maxDim / maxOf(bmp.width, bmp.height)).coerceAtMost(1.0f)
                     val targetW = (bmp.width * scale).toInt() and 1.inv()
                     val targetH = (bmp.height * scale).toInt() and 1.inv()

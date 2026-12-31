@@ -59,9 +59,14 @@ class ApiConnectionActivity : AppCompatActivity() {
 
         when (preferences.aiModel) {
             GeminiConstants.MODEL_3_8_LIVE -> binding.rbModelFlash20.isChecked = true
+            GeminiConstants.MODEL_LIVE_1 -> binding.rbModelLive1.isChecked = true
             GeminiConstants.MODEL_3_1_FLASH_AGENT -> binding.rbModelFlash15.isChecked = true
             else -> binding.rbModelFlashThinking.isChecked = true
         }
+
+        val autoEnabled = preferences.isAutoModelMode
+        binding.switchAutoModelMode.isChecked = autoEnabled
+        updateAutoModelUi(autoEnabled)
 
         if (!preferences.canStoreApiKeySecurely) {
             // Keep the secure-storage warning set above.
@@ -104,9 +109,27 @@ class ApiConnectionActivity : AppCompatActivity() {
             testConnection(enteredKey)
         }
 
+        binding.switchAutoModelMode.setOnCheckedChangeListener { _, isChecked ->
+            updateAutoModelUi(isChecked)
+        }
+
         binding.btnSaveConnection.setOnClickListener {
             saveAndApply()
         }
+    }
+
+    private fun updateAutoModelUi(autoEnabled: Boolean) {
+        val lastWorking = preferences.lastWorkingModel.removePrefix("models/")
+        binding.tvActiveAutoModel.text = if (autoEnabled) {
+            "Auto Fallback ON • Active: $lastWorking"
+        } else {
+            "Manual Mode • Select a preferred model below"
+        }
+        binding.rgModelGroup.alpha = if (autoEnabled) 0.58f else 1.0f
+        binding.rbModelFlashThinking.isEnabled = !autoEnabled
+        binding.rbModelFlash20.isEnabled = !autoEnabled
+        binding.rbModelLive1.isEnabled = !autoEnabled
+        binding.rbModelFlash15.isEnabled = !autoEnabled
     }
 
     private fun testConnection(apiKey: String) {
@@ -154,8 +177,10 @@ class ApiConnectionActivity : AppCompatActivity() {
         val key = binding.etApiKey.text?.toString()?.trim() ?: ""
         val customEp = binding.etCustomEndpoint.text?.toString()?.trim() ?: ""
 
+        val autoMode = binding.switchAutoModelMode.isChecked
         val selectedModel = when (binding.rgModelGroup.checkedRadioButtonId) {
             binding.rbModelFlash20.id -> GeminiConstants.MODEL_3_8_LIVE
+            binding.rbModelLive1.id -> GeminiConstants.MODEL_LIVE_1
             binding.rbModelFlash15.id -> GeminiConstants.MODEL_3_1_FLASH_AGENT
             else -> GeminiConstants.MODEL_3_1_FLASH
         }
@@ -166,7 +191,11 @@ class ApiConnectionActivity : AppCompatActivity() {
             Snackbar.make(binding.root, e.message ?: "Secure key storage is unavailable.", Snackbar.LENGTH_LONG).show()
             return
         }
+        preferences.isAutoModelMode = autoMode
         preferences.aiModel = selectedModel
+        if (!autoMode) {
+            preferences.lastWorkingModel = selectedModel
+        }
         preferences.customEndpoint = customEp
         com.jarvis.assistant.background.JarvisConversationService.clearLiveError()
         com.jarvis.assistant.background.JarvisConversationService.restartSession()

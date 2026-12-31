@@ -34,6 +34,12 @@ class UpdatesFragment : Fragment() {
 
     private fun renderFeatureUpdates() {
         val features = listOf(
+            FeatureNotice("Vision & Touch", "Precision coordinate mapping & orientation guard", "Replaced hardcoded 1080×2408 coordinates with API 30+ WindowMetrics bounds, unified 768px capture scaling, added frame orientation validation, and smart 42dp snap-to-icon targeting."),
+            FeatureNotice("Screen Capture", "15–30 FPS local capture engine", "Double-buffered reusable frames with 8×8 luminance change detection and priority post-action snapshots. Configurable in Settings → Performance & Screen Control."),
+            FeatureNotice("AI Models", "Auto Model Fallback chain", "Automatically switches across gemini-3.1-flash-live-preview, gemini-3.8-live, gemini-live-1, and 2.5 native audio on rejection/429 with cooldown — configurable in API & Connection."),
+            FeatureNotice("Typing & Control", "No-clipboard IME typing & drag state machine", "Android 13+ commitText typing avoids overwriting your clipboard; single-pointer held-drag gestures expire safely after 10 seconds."),
+            FeatureNotice("Overlay & Shortcuts", "Visual pointer, ink overlay, Quick Tile & Widget", "Live tap pointer, highlight boxes, captions, configurable session time limit, Quick Settings shade tile, and 1×1 Home Screen Start/Stop widget."),
+            FeatureNotice("Security", "Guardrails & hardened WebView", "Sensitive fields, PermissionController, and PackageInstaller stay blocked. Home & HUD WebViews now load assets via WebViewAssetLoader with file access disabled."),
             FeatureNotice("Agent tasks", "Verified actions and recovery", "JARVIS observes the current screen, checks action results, tracks progress, and stops safely when the UI is unclear."),
             FeatureNotice("Floating avatar", "Always-on or working-only display", "Choose an avatar, double-tap for compact task progress, drag it anywhere on screen, and choose a dock edge in Settings."),
             FeatureNotice("Task progress", "Four-step compact status", "The task HUD shows the goal, recent steps, a running indicator, completed checks, and a subdued dark progress line."),
