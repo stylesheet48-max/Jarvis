@@ -193,13 +193,22 @@ class JarvisConversationService : Service() {
                 return false
             }
             val captureManager = com.jarvis.assistant.vision.ScreenCaptureManager.getInstance()
+            captureManager.setTargetCaptureFps(instance.preferences.targetCaptureFps)
             captureManager.onStoppedListener = {
                 activeInstance?.demoteFromMediaProjection()
+            }
+            captureManager.onPriorityFrameCallback = { jpegBytes, epoch ->
+                val frameInstance = activeInstance ?: return@onPriorityFrameCallback
+                if (frameInstance.canSendVideoFrame() &&
+                    com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.isInteractionCurrent(epoch)
+                ) {
+                    frameInstance.liveWebSocket?.sendMediaChunk(jpegBytes, forceImmediate = true)
+                }
             }
             return captureManager.startCapture(projection, metrics) { jpegBytes ->
                 val frameInstance = activeInstance ?: return@startCapture
                 if (frameInstance.canSendVideoFrame()) {
-                    frameInstance.liveWebSocket?.sendMediaChunk(jpegBytes)
+                    frameInstance.liveWebSocket?.sendMediaChunk(jpegBytes, forceImmediate = false)
                 }
             }
         }
@@ -214,7 +223,7 @@ class JarvisConversationService : Service() {
             // including while a response or tool action is in progress.
             if (!com.jarvis.assistant.vision.ScreenCaptureManager.getInstance().isSharing.value ||
                 !ws.isSessionReady() || jpegBytes.isEmpty()) return
-            ws.sendMediaChunk(jpegBytes)
+            ws.sendMediaChunk(jpegBytes, forceImmediate = true)
         }
 
         fun stopScreenCapture() {
@@ -541,7 +550,12 @@ class JarvisConversationService : Service() {
         createChannel()
         initTts()
         try {
-            registerReceiver(smartBatteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                smartBatteryReceiver,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
         } catch (e: Exception) {
             Log.w("JarvisService", "Could not register battery receiver: ${e.message}")
         }
@@ -849,16 +863,22 @@ class JarvisConversationService : Service() {
 
             withContext(Dispatchers.Main) {
                 if (!_isSessionOn.value) return@withContext
+                val preferredModel = if (preferences.isAutoModelMode) preferences.lastWorkingModel else preferences.aiModel
                 liveWebSocket = GeminiLiveWebSocket(
                     apiKey = apiKey,
-                    model = preferences.aiModel,
+                    model = preferredModel,
                     voiceName = preferences.voice,
                     systemPrompt = systemPrompt,
+                    autoModelMode = preferences.isAutoModelMode,
+                    onActiveModelChanged = { workingModel ->
+                        preferences.lastWorkingModel = workingModel
+                    },
                     listener = object : GeminiLiveWebSocket.Listener {
                         override fun onConnectionStateChanged(status: String) {
                             _connectionStatus.value = status
                             updateNotification()
-                            if (status == "LIVE") {
+                            com.jarvis.assistant.ui.widget.JarvisStartWidget.refresh(this@JarvisConversationService)
+                            if (status.startsWith("LIVE")) {
                                 _liveError.value = null
                                 // Flush any speech chunks captured during the connection handshake
                                 serviceScope.launch(Dispatchers.Default) {
@@ -1601,7 +1621,7 @@ class JarvisConversationService : Service() {
                                         if (com.jarvis.assistant.vision.ScreenCaptureManager.getInstance().isSharing.value) {
                                             val snapshot = com.jarvis.assistant.vision.ScreenCaptureManager.getInstance().captureSnapshotJpeg(60)
                                             if (snapshot != null && snapshot.isNotEmpty()) {
-                                                liveWebSocket?.sendMediaChunk(snapshot)
+                                                liveWebSocket?.sendMediaChunk(snapshot, forceImmediate = true)
                                             }
                                         }
                                     }
@@ -3069,14 +3089,25 @@ class JarvisConversationService : Service() {
         _connectionStatus.value = "READY"
         _audioLevel.value = 0f
         headsetAudioRouter?.stop()
+        com.jarvis.assistant.ui.widget.JarvisStartWidget.refresh(this)
+        com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.instance?.showSessionEndPill("Jarvis session ended")
     }
 
     private fun startInactivityTimer() {
         inactivityJob?.cancel()
+        val maxSessionMs = preferences.sessionTimeoutMinutes * 60_000L
+        val sessionStartedAt = System.currentTimeMillis()
         inactivityJob = serviceScope.launch {
             while (isActive && _isSessionOn.value) {
                 delay(15_000)
-                if (System.currentTimeMillis() - lastUserSpeechDetectedTime >= INACTIVITY_TIMEOUT_MS) {
+                val now = System.currentTimeMillis()
+                if (now - sessionStartedAt >= maxSessionMs) {
+                    com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.instance
+                        ?.showSessionEndPill("Session limit (${preferences.sessionTimeoutMinutes}m) reached")
+                    stopActiveConversation()
+                    break
+                }
+                if (now - lastUserSpeechDetectedTime >= INACTIVITY_TIMEOUT_MS) {
                     enterStandby(announce = false)
                 }
             }
@@ -3560,7 +3591,7 @@ class JarvisConversationService : Service() {
     private fun buildNotification(): android.app.Notification {
         val (title, text) = when {
             _isStandby.value -> "Jarvis is in the background" to "Say \"Hey Jarvis\" to wake me up"
-            _isSessionOn.value && !_connectionStatus.value.equals("LIVE", ignoreCase = true) ->
+            _isSessionOn.value && !_connectionStatus.value.startsWith("LIVE", ignoreCase = true) ->
                 "Jarvis is reconnecting" to "Connection: ${_connectionStatus.value}. Requests may not be heard yet."
             _isSessionOn.value && lastResponseTimedOut ->
                 "Jarvis did not reply" to "Connection is active. Repeat your request."

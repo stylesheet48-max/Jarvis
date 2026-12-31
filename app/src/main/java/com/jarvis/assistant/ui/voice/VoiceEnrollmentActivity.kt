@@ -373,7 +373,7 @@ class VoiceEnrollmentActivity : AppCompatActivity() {
                     }
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.e("VoiceEnrollment", "Enrollment recording error: ${e.message}", e)
             } finally {
                 try {
                     audioRecord?.stop()

@@ -77,7 +77,32 @@ class AppPreferences(context: Context) {
         private const val KEY_ORB_SCALE = "key_orb_scale"
         private const val KEY_ORB_HUE = "key_orb_hue"
         private const val KEY_CUSTOM_ENDPOINT = "key_custom_endpoint"
+        private const val KEY_AUTO_MODEL_MODE = "key_auto_model_mode"
+        private const val KEY_LAST_WORKING_MODEL = "key_last_working_model"
+        private const val KEY_TARGET_CAPTURE_FPS = "key_target_capture_fps"
+        private const val KEY_SESSION_TIMEOUT_MINUTES = "key_session_timeout_minutes"
+        private const val KEY_VISUAL_GUIDANCE_OVERLAY = "key_visual_guidance_overlay"
     }
+
+    var isAutoModelMode: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_MODEL_MODE, GeminiConstants.DEFAULT_AUTO_MODEL_MODE)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_MODEL_MODE, value).apply()
+
+    var lastWorkingModel: String
+        get() = prefs.getString(KEY_LAST_WORKING_MODEL, GeminiConstants.DEFAULT_MODEL) ?: GeminiConstants.DEFAULT_MODEL
+        set(value) = prefs.edit().putString(KEY_LAST_WORKING_MODEL, value).apply()
+
+    var targetCaptureFps: Int
+        get() = prefs.getInt(KEY_TARGET_CAPTURE_FPS, 15).coerceIn(1, 30)
+        set(value) = prefs.edit().putInt(KEY_TARGET_CAPTURE_FPS, value.coerceIn(1, 30)).apply()
+
+    var sessionTimeoutMinutes: Int
+        get() = prefs.getInt(KEY_SESSION_TIMEOUT_MINUTES, 60).coerceIn(5, 180)
+        set(value) = prefs.edit().putInt(KEY_SESSION_TIMEOUT_MINUTES, value.coerceIn(5, 180)).apply()
+
+    var isVisualGuidanceOverlayEnabled: Boolean
+        get() = prefs.getBoolean(KEY_VISUAL_GUIDANCE_OVERLAY, true)
+        set(value) = prefs.edit().putBoolean(KEY_VISUAL_GUIDANCE_OVERLAY, value).apply()
 
     var isOwnerVoiceEnabled: Boolean
         get() = prefs.getBoolean(KEY_OWNER_VOICE_ENABLED, false)

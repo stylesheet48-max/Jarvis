@@ -848,7 +848,7 @@ class PhoneControlManager(
 
     fun openInstagramProfile(username: String = "_mahesh_356"): String {
         return try {
-            val uri = Uri.parse("http://instagram.com/_u/$username")
+            val uri = Uri.parse("https://instagram.com/_u/$username")
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                 setPackage("com.instagram.android")
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK

@@ -8,6 +8,7 @@ import okhttp3.*
 import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -17,7 +18,10 @@ class GeminiLiveWebSocket(
     private val model: String,
     private val voiceName: String,
     private val systemPrompt: String,
-    private val listener: Listener
+    private val listener: Listener,
+    private val autoModelMode: Boolean = GeminiConstants.DEFAULT_AUTO_MODEL_MODE,
+    private val fallbackModels: List<String> = GeminiConstants.AUTO_FALLBACK_CHAIN,
+    private val onActiveModelChanged: ((String) -> Unit)? = null
 ) {
     interface Listener {
         fun onConnectionStateChanged(status: String)
@@ -43,10 +47,51 @@ class GeminiLiveWebSocket(
 
     private val client = sharedClient
 
-    private var activeModel: String = when (model) {
-        GeminiConstants.MODEL_3_8_LIVE -> GeminiConstants.MODEL_3_8_LIVE
-        GeminiConstants.MODEL_3_1_FLASH_AGENT -> GeminiConstants.MODEL_3_1_FLASH
-        else -> if (model.isNotBlank() && !model.contains("2.5")) model else GeminiConstants.DEFAULT_MODEL
+    private val effectiveAutoMode: Boolean = autoModelMode || model.equals(GeminiConstants.AUTO_MODEL_VALUE, ignoreCase = true)
+    private val orderedCandidates: List<String> = buildList {
+        val requested = when (model) {
+            GeminiConstants.AUTO_MODEL_VALUE, "" -> null
+            GeminiConstants.MODEL_3_1_FLASH_AGENT -> GeminiConstants.MODEL_3_1_FLASH
+            else -> model
+        }
+        if (requested != null) add(requested)
+        if (effectiveAutoMode) {
+            fallbackModels.forEach { candidate ->
+                if (candidate.isNotBlank() && candidate !in this) add(candidate)
+            }
+        }
+        if (isEmpty()) add(GeminiConstants.DEFAULT_MODEL)
+    }
+
+    @Volatile
+    private var activeModel: String = orderedCandidates.first()
+    private val triedModelsThisSession = LinkedHashSet<String>()
+    private val modelCooldownUntilMs = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var enableAdvancedSetupFields: Boolean = true
+    @Volatile
+    private var setupStrippedForModel: String? = null
+
+    fun currentActiveModel(): String = activeModel
+
+    private fun tryAdvanceModel(reason: String, markCooldownMs: Long = 0L): Boolean {
+        if (!effectiveAutoMode) return false
+        val failedModel = activeModel
+        triedModelsThisSession.add(failedModel)
+        if (markCooldownMs > 0L) {
+            modelCooldownUntilMs[failedModel] = System.currentTimeMillis() + markCooldownMs
+        }
+        val now = System.currentTimeMillis()
+        val next = orderedCandidates.firstOrNull { candidate ->
+            candidate !in triedModelsThisSession && (modelCooldownUntilMs[candidate] ?: 0L) <= now
+        } ?: return false
+        activeModel = next
+        enableAdvancedSetupFields = true
+        setupStrippedForModel = null
+        Log.w(TAG, "Auto Mode switched model: $failedModel -> $next (reason=$reason)")
+        onActiveModelChanged?.invoke(next)
+        listener.onConnectionStateChanged("AUTO SWITCH • ${next.substringAfterLast('/')}")
+        return true
     }
 
     private var webSocket: WebSocket? = null
@@ -126,21 +171,41 @@ class GeminiLiveWebSocket(
                     val isQuotaError = reason.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
                                        reason.contains("quota", ignoreCase = true)
                     if (isQuotaError) {
+                        if (tryAdvanceModel("quota:$reason", markCooldownMs = 60_000L)) {
+                            scheduleReconnect()
+                            return
+                        }
                         Log.w(TAG, "Gemini rate-limited or connection collision (code=$code, reason=$reason). Retrying in cooldown...")
                         listener.onConnectionStateChanged("COOLDOWN • RETRYING")
                         scheduleReconnect()
                         return
                     }
 
-                    if (code == 1008) {
+                    if (code == 1007 || code == 1008) {
+                        val isSchemaError = enableAdvancedSetupFields && setupStrippedForModel != activeModel && (
+                            reason.contains("unknown name", ignoreCase = true) ||
+                            reason.contains("invalid argument", ignoreCase = true) ||
+                            reason.contains("thinking", ignoreCase = true) ||
+                            reason.contains("behavior", ignoreCase = true) ||
+                            reason.contains("realtime_input_config", ignoreCase = true) ||
+                            reason.contains("automatic_activity_detection", ignoreCase = true)
+                        )
+                        if (isSchemaError) {
+                            Log.w(TAG, "Model $activeModel rejected optional low-latency setup fields ($reason). Retrying with compatibility setup.")
+                            enableAdvancedSetupFields = false
+                            setupStrippedForModel = activeModel
+                            listener.onConnectionStateChanged("RECONNECTING...")
+                            scheduleReconnect()
+                            return
+                        }
                         val isModelError = reason.contains("BidiGenerateContent", ignoreCase = true) ||
                                            reason.contains("not found", ignoreCase = true) ||
-                                           reason.contains("not supported", ignoreCase = true)
+                                           reason.contains("not supported", ignoreCase = true) ||
+                                           reason.contains("deprecated", ignoreCase = true) ||
+                                           reason.contains("permission", ignoreCase = true) ||
+                                           reason.contains("404", ignoreCase = true)
                         if (isModelError) {
-                            if (activeModel != GeminiConstants.MODEL_3_8_LIVE) {
-                                Log.w(TAG, "Model $activeModel rejected by Gemini ($reason). Auto-falling back to ${GeminiConstants.MODEL_3_8_LIVE}")
-                                activeModel = GeminiConstants.MODEL_3_8_LIVE
-                                listener.onConnectionStateChanged("RECONNECTING...")
+                            if (tryAdvanceModel("unsupported:$reason")) {
                                 scheduleReconnect()
                                 return
                             }
@@ -224,15 +289,32 @@ class GeminiLiveWebSocket(
                         })
                     })
                     put("temperature", 0.6)
-                    // Gemini 2.5 Flash native audio has thinking enabled by default (budget=2048),
-                    // which causes a 2-3 second delay before generating speech.
-                    // Setting thinking_budget to 0 disables chain-of-thought, yielding instant (<1s) conversational response.
-                    if (activeModel.contains("2.5")) {
-                        put("thinking_config", JSONObject().apply {
-                            put("thinking_budget", 0)
-                        })
+                    if (enableAdvancedSetupFields) {
+                        if (activeModel.contains("2.5")) {
+                            // Gemini 2.5 Flash native audio uses thinking_budget=0 for instant speech.
+                            put("thinking_config", JSONObject().apply {
+                                put("thinking_budget", 0)
+                            })
+                        } else if (activeModel.contains("3.") || activeModel.contains("live-1")) {
+                            // Gemini 3.1+ Live models use thinking_level rather than thinking_budget.
+                            put("thinking_config", JSONObject().apply {
+                                put("thinking_level", "minimal")
+                            })
+                        }
                     }
                 })
+                if (enableAdvancedSetupFields) {
+                    // Faster server-side VAD so Jarvis reacts promptly while/right after speaking.
+                    put("realtime_input_config", JSONObject().apply {
+                        put("automatic_activity_detection", JSONObject().apply {
+                            put("disabled", false)
+                            put("start_of_speech_sensitivity", "START_SENSITIVITY_HIGH")
+                            put("end_of_speech_sensitivity", "END_SENSITIVITY_HIGH")
+                            put("prefix_padding_ms", 40)
+                            put("silence_duration_ms", 250)
+                        })
+                    })
+                }
                 put("tools", JSONArray().put(JSONObject().apply {
                     put("functionDeclarations", JSONArray().apply {
                         // 1. open_app
@@ -834,8 +916,18 @@ class GeminiLiveWebSocket(
                 }))
             })
         }
+        if (enableAdvancedSetupFields) {
+            // Mark declared tools as NON_BLOCKING so voice continues while UI actions run.
+            val toolsArr = setup.optJSONObject("setup")?.optJSONArray("tools")
+            val decls = toolsArr?.optJSONObject(0)?.optJSONArray("functionDeclarations")
+            if (decls != null) {
+                for (i in 0 until decls.length()) {
+                    decls.optJSONObject(i)?.put("behavior", "NON_BLOCKING")
+                }
+            }
+        }
         val json = setup.toString()
-        Log.d(TAG, "Sending BidiSetup payload to Gemini Live with tools")
+        Log.d(TAG, "Sending BidiSetup payload to Gemini Live (model=$activeModel, auto=$effectiveAutoMode, advanced=$enableAdvancedSetupFields)")
         ws.send(json)
     }
 
@@ -859,8 +951,20 @@ class GeminiLiveWebSocket(
                     listener.onError("Invalid API Key: $errMsg", isFatal = true, errorCode = "API_KEY_INVALID")
                     listener.onConnectionStateChanged("ERROR • INVALID KEY")
                 } else if (isQuota) {
-                    listener.onError("API Quota Exceeded: $errMsg", isFatal = true, errorCode = "QUOTA_EXCEEDED")
-                    listener.onConnectionStateChanged("ERROR • QUOTA EXCEEDED")
+                    if (tryAdvanceModel("quota_error:$errMsg", markCooldownMs = 60_000L)) {
+                        webSocket?.close(1000, "Auto switching model on quota")
+                        scheduleReconnect()
+                    } else {
+                        listener.onError("API Quota Exceeded: $errMsg", isFatal = true, errorCode = "QUOTA_EXCEEDED")
+                        listener.onConnectionStateChanged("ERROR • QUOTA EXCEEDED")
+                    }
+                } else if (errCode == 404 || errMsg.contains("not found", ignoreCase = true) || errMsg.contains("not supported", ignoreCase = true)) {
+                    if (tryAdvanceModel("server_error:$errMsg")) {
+                        webSocket?.close(1000, "Auto switching unsupported model")
+                        scheduleReconnect()
+                    } else {
+                        listener.onError("Gemini Error ($errCode): $errMsg", isFatal = true, errorCode = "MODEL_UNSUPPORTED")
+                    }
                 } else {
                     listener.onError("Gemini Error ($errCode): $errMsg", isFatal = false)
                 }
@@ -869,9 +973,11 @@ class GeminiLiveWebSocket(
 
             // 0. Server setupComplete handshake acknowledgment
             if (json.has("setupComplete")) {
-                Log.i(TAG, "Server acknowledged setup: setupComplete received. Session is now LIVE!")
+                Log.i(TAG, "Server acknowledged setup: setupComplete received (model=$activeModel). Session is now LIVE!")
+                triedModelsThisSession.clear()
+                onActiveModelChanged?.invoke(activeModel)
                 if (!isSetupComplete.getAndSet(true)) {
-                    listener.onConnectionStateChanged("LIVE")
+                    listener.onConnectionStateChanged("LIVE • ${activeModel.substringAfterLast('/')}")
                     startSessionRenewal()
                 }
                 return
@@ -1054,18 +1160,26 @@ class GeminiLiveWebSocket(
 
     private var mediaChunksSent = 0
     private val lastVideoFrameSentAt = AtomicLong(0L)
+    @Volatile
+    private var periodicVideoIntervalMs: Long = 950L
+    private val priorityBurstMinIntervalMs: Long = 150L
+
+    fun setVideoFrameIntervalMs(intervalMs: Long) {
+        periodicVideoIntervalMs = intervalMs.coerceIn(150L, 2000L)
+    }
 
     /**
      * Streams real-time screen frames to Gemini Live (BidiGenerateContent).
+     * When [forceImmediate] is true (e.g., right after an action or major screen change),
+     * it bypasses the periodic ~1 FPS cap while enforcing a short burst floor to prevent flooding.
      */
-    fun sendMediaChunk(jpegBytes: ByteArray) {
+    fun sendMediaChunk(jpegBytes: ByteArray, forceImmediate: Boolean = false) {
         if (!isConnected.get() || !isSetupComplete.get() || jpegBytes.isEmpty()) return
-        // Gemini Live accepts video as a continuous realtimeInput stream at up to 1 FPS.
-        // Enforce the cap here so periodic and post-action frames share one rate limiter.
         val now = android.os.SystemClock.elapsedRealtime()
+        val requiredGapMs = if (forceImmediate) priorityBurstMinIntervalMs else periodicVideoIntervalMs
         while (true) {
             val previous = lastVideoFrameSentAt.get()
-            if (now - previous < 1000L) return
+            if (now - previous < requiredGapMs) return
             if (lastVideoFrameSentAt.compareAndSet(previous, now)) break
         }
         try {
@@ -1073,8 +1187,8 @@ class GeminiLiveWebSocket(
             val json = "{\"realtimeInput\":{\"video\":{\"mimeType\":\"image/jpeg\",\"data\":\"$base64Image\"}}}"
             val sent = webSocket?.send(json) ?: false
             mediaChunksSent++
-            if (mediaChunksSent % 10 == 1) {
-                Log.i(TAG, "Sent video frame #$mediaChunksSent to Gemini Live (sent=$sent, size=${jpegBytes.size / 1024} KB)")
+            if (forceImmediate || mediaChunksSent % 10 == 1) {
+                Log.i(TAG, "Sent video frame #$mediaChunksSent (priority=$forceImmediate, sent=$sent, size=${jpegBytes.size / 1024} KB)")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error sending media chunk: ${e.message}")

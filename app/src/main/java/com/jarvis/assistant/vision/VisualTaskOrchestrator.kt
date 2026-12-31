@@ -123,7 +123,7 @@ class VisualTaskOrchestrator(
             }
             val opened = handleClick(search.single().primaryLabel, taskGoal = goal)
             if (!opened.success) return@withContext opened
-            delay(500)
+            waitForUiPulse(160L)
             elements = groundingEngine.scanScreen(service.getActiveRootNode())
         }
         val editable = elements.filter { it.isEditable || it.className.contains("EditText", true) }
@@ -450,13 +450,24 @@ class VisualTaskOrchestrator(
 
     private suspend fun dispatchImmediateScreenFrame() {
         try {
-            val snapshot = JarvisAccessibilityService.captureScreenJpeg(75)
+            // Fast path: grab the freshest 15-30 FPS frame already in memory (<5ms)
+            val fast = screenCaptureManager.triggerImmediateSnapshot(72)?.first
+            val snapshot = fast
+                ?: JarvisAccessibilityService.captureScreenJpeg(75)
                 ?: screenCaptureManager.captureSnapshotJpeg(70)
             if (snapshot != null) {
                 JarvisConversationService.sendImmediateVideoFrame(snapshot)
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed dispatching immediate frame: ${e.message}")
+        }
+    }
+
+    /** Event-driven short UI pulse wait (replaces long fixed sleeps). */
+    private suspend fun waitForUiPulse(maxWaitMs: Long = 120L) {
+        val rev = JarvisAccessibilityService.uiChanges.value.revision
+        withTimeoutOrNull(maxWaitMs) {
+            JarvisAccessibilityService.uiChanges.first { it.revision > rev }
         }
     }
 
@@ -504,11 +515,11 @@ class VisualTaskOrchestrator(
             }
             lastSignature = latestSignature
             val revision = JarvisAccessibilityService.uiChanges.value.revision
-            val waitedForEvent = withTimeoutOrNull(220L) {
+            val waitedForEvent = withTimeoutOrNull(100L) {
                 JarvisAccessibilityService.uiChanges.first { it.revision > revision }
                 true
             } ?: false
-            if (!waitedForEvent) delay(100L)
+            if (!waitedForEvent) delay(40L)
         }
         AgentTaskEngine.updateActivity("UI did not become stable before the wait deadline", AgentTaskEngine.State.RECOVERING)
         UiWaitResult(false, latestRoot, latestElements, latestSignature,
@@ -581,11 +592,11 @@ class VisualTaskOrchestrator(
             }
         }
 
-        // CLICK DEBOUNCE / RATE LIMITER: Prevent rapid machine-gun tapping
+        // CLICK DEBOUNCE / RATE LIMITER: Tight 60ms safety spacing (down from 280ms)
         val now = System.currentTimeMillis()
         val timeSinceLast = now - lastClickTimestamp
-        if (timeSinceLast < 280L) {
-            delay(280L - timeSinceLast)
+        if (timeSinceLast < 60L) {
+            delay(60L - timeSinceLast)
         }
 
         // DIRECT VISUAL COORDINATE TAP (100% Precision Vision Mode):
@@ -826,7 +837,7 @@ class VisualTaskOrchestrator(
                     verified = false
                 )
             }
-            delay(350)
+            waitForUiPulse(150L)
             val menuRoot = service.getActiveRootNode()
             val menuElements = groundingEngine.scanScreen(menuRoot)
             val settingsTarget = groundingEngine.findTargetElement(menuElements, "Settings")
@@ -842,7 +853,7 @@ class VisualTaskOrchestrator(
             if (!mutateUi("open-chrome-settings") { service.performClickAtRect(settingsTarget.bounds) }) {
                 return@withContext TaskActionResult(false, "Could not tap Chrome Settings.", groundingEngine.formatElementsSummary(menuElements, menuRoot), verified = false)
             }
-            delay(700)
+            waitForUiPulse(220L)
             val settingsRoot = service.getActiveRootNode()
             val settingsElements = groundingEngine.scanScreen(settingsRoot)
             val afterSettings = com.jarvis.assistant.automation.agent.ScreenSignatureCalculator.computeSignature(settingsRoot)
@@ -879,7 +890,7 @@ class VisualTaskOrchestrator(
                 AgentTaskEngine.current()?.scrollCount = (AgentTaskEngine.current()?.scrollCount ?: 0) + 1
                 if (AgentTaskEngine.isCancelled()) break
                 if (!scrolled) break
-                delay(600)
+                waitForUiPulse(180L)
                 val rootAfterScroll = service.getActiveRootNode()
                 val currentSig = com.jarvis.assistant.automation.agent.ScreenSignatureCalculator.computeSignature(rootAfterScroll)
                 if (prevSig != null && currentSig.isEquivalentTo(prevSig)) {
@@ -910,7 +921,7 @@ class VisualTaskOrchestrator(
             if (foundTarget != null) {
                 AgentTaskEngine.setState(AgentTaskEngine.State.ACTING)
                 val clicked = mutateUi("click-after-scroll:$targetName") { service.performClickAtRect(foundTarget.bounds) }
-                delay(300)
+                waitForUiPulse(120L)
                 dispatchImmediateScreenFrame()
                 return@withContext TaskActionResult(
                     success = clicked,

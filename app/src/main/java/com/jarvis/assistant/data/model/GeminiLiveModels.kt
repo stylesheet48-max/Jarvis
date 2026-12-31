@@ -5,18 +5,33 @@ import com.google.gson.annotations.SerializedName
 object GeminiConstants {
     const val MODEL_3_1_FLASH = "models/gemini-3.1-flash-live-preview"
     const val MODEL_3_8_LIVE = "models/gemini-3.8-live"
+    const val MODEL_LIVE_1 = "models/gemini-live-1"
+    const val MODEL_LIVE_DUPLEX_1 = "models/gemini-live-duplex-1" // Live Interactions API (/v1beta/interactions/live)
+    const val MODEL_2_5_FLASH_NATIVE_AUDIO = "models/gemini-2.5-flash-native-audio-preview-09-2025"
     const val MODEL_3_1_FLASH_AGENT = "models/gemini-3.1-flash-agent"
     const val MODEL_2_0_FLASH = MODEL_3_1_FLASH
     const val MODEL_2_0_FLASH_REALTIME = MODEL_3_1_FLASH
+    const val AUTO_MODEL_VALUE = "auto"
 
     const val RELEASE_API_KEY = ""
 
     const val DEFAULT_MODEL = MODEL_3_1_FLASH
+    const val DEFAULT_AUTO_MODEL_MODE = true
 
     val SUPPORTED_MODELS = listOf(
+        AUTO_MODEL_VALUE,
         MODEL_3_1_FLASH,
         MODEL_3_8_LIVE,
+        MODEL_LIVE_1,
         MODEL_3_1_FLASH_AGENT
+    )
+
+    // Ordered fallback chain for BidiGenerateContent WebSocket Auto Mode.
+    val AUTO_FALLBACK_CHAIN = listOf(
+        MODEL_3_1_FLASH,
+        MODEL_3_8_LIVE,
+        MODEL_LIVE_1,
+        MODEL_2_5_FLASH_NATIVE_AUDIO
     )
 
     const val DEFAULT_LANGUAGE = "Auto"

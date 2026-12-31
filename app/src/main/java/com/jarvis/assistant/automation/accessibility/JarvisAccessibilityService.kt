@@ -1,7 +1,11 @@
 package com.jarvis.assistant.automation.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
+import android.accessibilityservice.InputMethod
+import android.content.res.Configuration
+import androidx.annotation.RequiresApi
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -53,6 +57,22 @@ class JarvisAccessibilityService : AccessibilityService() {
         private const val TAG = "JarvisAccessibility"
         private val _uiChanges = MutableStateFlow(UiChange(0L, "", 0, 0L))
         val uiChanges: StateFlow<UiChange> = _uiChanges.asStateFlow()
+
+        private val _interactionGeneration = MutableStateFlow(0L)
+        val interactionGeneration: StateFlow<Long> = _interactionGeneration.asStateFlow()
+
+        @Volatile
+        private var lastActivePackage: String = ""
+
+        fun invalidateInteraction(reason: String) {
+            val next = _interactionGeneration.value + 1L
+            _interactionGeneration.value = next
+            instance?.gestureController?.cancel()
+            instance?.pointerOverlay?.clearAnnotations()
+            Log.d(TAG, "Interaction epoch invalidated -> #$next ($reason)")
+        }
+
+        fun isInteractionCurrent(epoch: Long): Boolean = _interactionGeneration.value == epoch
 
         private val _healthStatus = MutableStateFlow(AccessibilityHealthStatus.PERMISSION_CONFIGURED_UNBOUND)
         val healthStatus: StateFlow<AccessibilityHealthStatus> = _healthStatus.asStateFlow()
@@ -226,6 +246,59 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private lateinit var gestureController: JarvisGestureController
+    private var pointerOverlay: JarvisPointerOverlay? = null
+
+    fun getGestureController(): JarvisGestureController? =
+        if (::gestureController.isInitialized) gestureController else null
+
+    fun showVisualPointer(x: Float, y: Float, press: Boolean = true) {
+        if (com.jarvis.assistant.JarvisApp.instance.preferences.isVisualGuidanceOverlayEnabled) {
+            pointerOverlay?.showPointer(x, y, press)
+        }
+    }
+
+    fun showVisualHighlight(rect: Rect, color: Int = 0xFF00C0E8.toInt(), durationMs: Long = 2_500L) {
+        if (com.jarvis.assistant.JarvisApp.instance.preferences.isVisualGuidanceOverlayEnabled) {
+            pointerOverlay?.drawHighlight(rect, color, durationMs)
+        }
+    }
+
+    fun showVisualCaption(text: String, durationMs: Long = 4_500L) {
+        if (com.jarvis.assistant.JarvisApp.instance.preferences.isVisualGuidanceOverlayEnabled) {
+            pointerOverlay?.showCaption(text, durationMs)
+        }
+    }
+
+    fun showSessionEndPill(message: String) {
+        pointerOverlay?.showEndPill(message)
+    }
+
+    fun sendEditorKey(chord: String): Boolean {
+        if (!AccessibilityGuardrails.isDeviceInteractiveAndUnlocked(this)) return false
+        val root = getActiveRootNode() ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (AccessibilityGuardrails.isSensitiveNode(focused)) return false
+        return JarvisImeEditor.sendEditorKey(this, focused, chord)
+    }
+
+    @RequiresApi(33)
+    override fun onCreateInputMethod(): InputMethod = object : InputMethod(this) {
+        override fun onStartInput(attribute: android.view.inputmethod.EditorInfo, restarting: Boolean) {
+            super.onStartInput(attribute, restarting)
+            invalidateInteraction("ime_start_input")
+        }
+
+        override fun onFinishInput() {
+            super.onFinishInput()
+            invalidateInteraction("ime_finish_input")
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        invalidateInteraction("config_changed")
+    }
 
     private var isWaitingForWhatsAppSend = false
     private var pendingWhatsAppMessage: String? = null
@@ -254,21 +327,27 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        gestureController = JarvisGestureController(this)
+        pointerOverlay = com.jarvis.assistant.ui.agent.JarvisPointerOverlay(this)
         lastConnectedTimestamp = System.currentTimeMillis()
         _healthStatus.value = AccessibilityHealthStatus.CONNECTED_OPERATIONAL
         Log.i(TAG, "JarvisAccessibilityService connected and active")
 
         try {
-            val info = serviceInfo ?: android.accessibilityservice.AccessibilityServiceInfo()
+            val info = serviceInfo ?: AccessibilityServiceInfo()
             info.eventTypes = AccessibilityEvent.TYPES_ALL_MASK
-            info.feedbackType = android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_GENERIC
-            info.notificationTimeout = 100
-            info.flags = info.flags or
-                android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
-                android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
-                android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+            info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+            info.notificationTimeout = 50
+            var flags = info.flags or
+                AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                flags = flags or AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
+            }
+            info.flags = flags
             serviceInfo = info
-            Log.i(TAG, "Dynamic serviceInfo configured with TYPES_ALL_MASK and FLAG_INCLUDE_NOT_IMPORTANT_VIEWS")
+            Log.i(TAG, "Dynamic serviceInfo configured with IME + low-latency notificationTimeout=50ms")
         } catch (e: Exception) {
             Log.w(TAG, "Failed to apply dynamic serviceInfo flags: ${e.message}")
         }
@@ -300,6 +379,23 @@ class JarvisAccessibilityService : AccessibilityService() {
         totalEventsReceived++
         _healthStatus.value = AccessibilityHealthStatus.CONNECTED_OPERATIONAL
         val pkg = event.packageName?.toString().orEmpty()
+        if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) {
+            invalidateInteraction("user_touch")
+        }
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            pkg.isNotBlank() && pkg != packageName && pkg != lastActivePackage
+        ) {
+            val cls = event.className?.toString().orEmpty()
+            val isTransient = cls.contains("Toast", ignoreCase = true) ||
+                cls.contains("InputMethod", ignoreCase = true) ||
+                pkg.contains("inputmethod", ignoreCase = true) ||
+                pkg.contains("honeyboard", ignoreCase = true) ||
+                pkg.contains("swiftkey", ignoreCase = true)
+            if (!isTransient) {
+                lastActivePackage = pkg
+                invalidateInteraction("window_switched:$pkg")
+            }
+        }
         if (event.eventType in setOf(
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
                 AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
@@ -321,7 +417,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                     if (match != null) {
                         val code = match.groupValues.lastOrNull { it.isNotBlank() && it.all { c -> c.isDigit() } }
                         if (code != null && code.length in 4..8) {
-                            Log.i(TAG, "Auto-detected incoming OTP/code from notification ($pkg): $code")
+                            Log.i(TAG, "Auto-detected incoming OTP/code from notification ($pkg) [redacted]")
                             latestExtractedOtp = ExtractedOtp(code, System.currentTimeMillis(), pkg)
                         }
                     }
@@ -382,12 +478,16 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         Log.w(TAG, "JarvisAccessibilityService interrupted by system")
+        invalidateInteraction("system_interrupt")
         _healthStatus.value = AccessibilityHealthStatus.INTERRUPTED
         lastErrorDescription = "Interrupted by system at ${System.currentTimeMillis()}"
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         Log.w(TAG, "JarvisAccessibilityService onUnbind received from OS")
+        invalidateInteraction("service_unbind")
+        pointerOverlay?.close()
+        pointerOverlay = null
         _healthStatus.value = AccessibilityHealthStatus.UNBOUND
         if (instance === this) {
             instance = null
@@ -399,6 +499,8 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onRebind(intent: Intent?) {
         super.onRebind(intent)
         instance = this
+        if (!::gestureController.isInitialized) gestureController = JarvisGestureController(this)
+        if (pointerOverlay == null) pointerOverlay = com.jarvis.assistant.ui.agent.JarvisPointerOverlay(this)
         lastConnectedTimestamp = System.currentTimeMillis()
         _healthStatus.value = AccessibilityHealthStatus.CONNECTED_OPERATIONAL
         Log.i(TAG, "JarvisAccessibilityService reconnected via onRebind")
@@ -406,6 +508,9 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         Log.i(TAG, "JarvisAccessibilityService onDestroy")
+        invalidateInteraction("service_destroy")
+        pointerOverlay?.close()
+        pointerOverlay = null
         _healthStatus.value = AccessibilityHealthStatus.UNBOUND
         if (instance === this) instance = null
         super.onDestroy()
@@ -1129,6 +1234,12 @@ class JarvisAccessibilityService : AccessibilityService() {
     // -------------------------------------------------------------
 
     fun clickNodeAndTap(node: AccessibilityNodeInfo): Boolean {
+        if (!AccessibilityGuardrails.isDeviceInteractiveAndUnlocked(this)) return false
+        val nodePkg = node.packageName?.toString().orEmpty()
+        if (AccessibilityGuardrails.isBlockedPackage(nodePkg) || AccessibilityGuardrails.isSensitiveNode(node)) {
+            Log.w(TAG, "Blocked clickNodeAndTap on sensitive/blocked target (pkg=$nodePkg)")
+            return false
+        }
         // Step 1: Attempt programmatic accessibility click on the node directly
         if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
             Log.d(TAG, "Programmatic ACTION_CLICK succeeded on node")
@@ -1159,8 +1270,25 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     fun clickAt(x: Float, y: Float): Boolean {
+        if (!AccessibilityGuardrails.isDeviceInteractiveAndUnlocked(this)) {
+            Log.w(TAG, "Blocked clickAt while device is locked or non-interactive")
+            return false
+        }
+        val root = getActiveRootNode()
+        val pkg = root?.packageName?.toString().orEmpty()
+        if (AccessibilityGuardrails.isBlockedPackage(pkg)) {
+            Log.w(TAG, "Blocked clickAt inside sensitive system package: $pkg")
+            return false
+        }
+        if (pkg == "com.android.systemui" &&
+            !AccessibilityGuardrails.isNavigationAllowed(AccessibilityWindowInfo.TYPE_SYSTEM, pkg, root)
+        ) {
+            Log.w(TAG, "Blocked clickAt on SystemUI dialog")
+            return false
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
+                showVisualPointer(x, y, press = true)
                 val path = Path().apply { moveTo(x, y) }
                 val gesture = GestureDescription.Builder()
                     .addStroke(GestureDescription.StrokeDescription(path, 0, 50))
@@ -1177,8 +1305,13 @@ class JarvisAccessibilityService : AccessibilityService() {
      * Performs a calibrated long-press gesture (press and hold) at (x, y) for [durationMs].
      */
     fun longPressAt(x: Float, y: Float, durationMs: Long = 700L): Boolean {
+        if (!AccessibilityGuardrails.isDeviceInteractiveAndUnlocked(this)) return false
+        val root = getActiveRootNode()
+        val pkg = root?.packageName?.toString().orEmpty()
+        if (AccessibilityGuardrails.isBlockedPackage(pkg)) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
+                showVisualPointer(x, y, press = true)
                 val path = Path().apply { moveTo(x, y) }
                 val gesture = GestureDescription.Builder()
                     .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
@@ -1621,8 +1754,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     fun tapAtAbsoluteCoordinates(x: Float, y: Float): Boolean {
-        clickAt(x, y)
-        return true
+        return clickAt(x, y)
     }
 
     fun clickNodeWithText(text: String): Boolean {
@@ -1631,8 +1763,13 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     fun typeText(textToType: String): Boolean {
+        if (!AccessibilityGuardrails.isDeviceInteractiveAndUnlocked(this)) return false
         val root = rootInActiveWindow ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (AccessibilityGuardrails.isBlockedPackage(pkg)) return false
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (AccessibilityGuardrails.isSensitiveNode(focused)) return false
+        if (JarvisImeEditor.commitTextNoClipboard(this, pkg, textToType)) return true
         if (focused != null && focused.isEditable) {
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, textToType)
@@ -1675,19 +1812,35 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     fun performClickAtRect(rect: Rect): Boolean {
         if (rect.width() <= 0 || rect.height() <= 0) return false
+        if (!AccessibilityGuardrails.isDeviceInteractiveAndUnlocked(this)) {
+            Log.w(TAG, "Blocked performClickAtRect while device is locked or non-interactive")
+            return false
+        }
         val cx = rect.exactCenterX()
         val cy = rect.exactCenterY()
-        // Re-resolve against a fresh active root immediately before mutation. Prefer the
-        // accessibility action; use a coordinate gesture only when no actionable node
-        // resolves or ACTION_CLICK explicitly returns false.
         val root = getActiveRootNode()
         val pkg = root?.packageName?.toString() ?: ""
+        if (AccessibilityGuardrails.isBlockedPackage(pkg)) {
+            Log.w(TAG, "Blocked performClickAtRect inside sensitive system package: $pkg")
+            return false
+        }
+        if (pkg == "com.android.systemui" &&
+            !AccessibilityGuardrails.isNavigationAllowed(AccessibilityWindowInfo.TYPE_SYSTEM, pkg, root)
+        ) {
+            Log.w(TAG, "Blocked performClickAtRect on SystemUI dialog")
+            return false
+        }
+        showVisualPointer(cx, cy, press = true)
         val isBrowser = pkg.contains("chrome", true) || pkg.contains("browser", true)
         // Browser/WebView targets often expose a clickable accessibility wrapper that
         // acknowledges ACTION_CLICK without forwarding the tap to the page control.
         // Prefer a real screen gesture there, then retain the node action as fallback.
         if (isBrowser && clickAt(cx, cy)) return true
         var node = root?.let { findNodeCoveringRect(it, rect) }
+        if (AccessibilityGuardrails.isSensitiveNode(node)) {
+            Log.w(TAG, "Blocked performClickAtRect on sensitive/password node")
+            return false
+        }
         while (node != null) {
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
@@ -1879,13 +2032,23 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
         Log.i(TAG, "smartTypeText starting (length=${textToType.length}, targeted=${targetRect != null}, submit=$submit)")
 
+        if (!AccessibilityGuardrails.isDeviceInteractiveAndUnlocked(this)) {
+            Log.w(TAG, "smartTypeText blocked while screen is locked or non-interactive")
+            return false
+        }
         if (targetRect != null && targetRect.width() > 0 && targetRect.height() > 0) {
             if (!performClickAtRect(targetRect)) return false
-            Thread.sleep(100)
+            // Brief fast yield for focus instead of fixed 100ms sleep
+            Thread.sleep(35)
         }
 
         val appRoot = getAppRootNode() ?: getActiveRootNode() ?: return false
-        val inBrowser = (appRoot.packageName?.toString() ?: "").let {
+        val activePkg = appRoot.packageName?.toString().orEmpty()
+        if (AccessibilityGuardrails.isBlockedPackage(activePkg)) {
+            Log.w(TAG, "smartTypeText blocked inside system permission/installer package: $activePkg")
+            return false
+        }
+        val inBrowser = activePkg.let {
             it.contains("chrome", ignoreCase = true) || it.contains("browser", ignoreCase = true)
         }
 
@@ -1904,11 +2067,21 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
 
         var target = editableAt(appRoot)
+        if (AccessibilityGuardrails.isSensitiveNode(target)) {
+            Log.w(TAG, "smartTypeText blocked on password or sensitive field")
+            return false
+        }
         if (target != null && isUrlBarNode(target)) {
             Log.w(TAG, "smartTypeText refused browser URL/address bar")
             return false
         }
         if (target == null) {
+            // Android 13+ virtual/rich-text editors (e.g. Samsung Notes) may expose an active
+            // IME InputConnection even when no standard editable AccessibilityNodeInfo exists.
+            if (JarvisImeEditor.commitTextNoClipboard(this, activePkg, textToType)) {
+                lastTypeVerified = true
+                return true
+            }
             Log.w(TAG, "smartTypeText found no verified editable target; no text was entered")
             return false
         }
@@ -1930,9 +2103,19 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
 
         // Repeated model tool calls become idempotent: matching text is success, never paste it again.
+        val existingFieldText = if (Build.VERSION.SDK_INT >= 26 && target.isShowingHintText) "" else target.text?.toString().orEmpty()
         if (textEqualsExpected(target)) {
             lastTypeVerified = true
             Log.i(TAG, "smartTypeText skipped duplicate request: the exact text is already present")
+        } else if (JarvisImeEditor.commitTextNoClipboard(this, activePkg, textToType, replaceExisting = existingFieldText.isNotBlank())) {
+            // Preferred Android 13+ path: direct IME commitText without touching the user clipboard.
+            Thread.sleep(50)
+            val afterIme = currentTarget()
+            val afterText = if (afterIme != null && (Build.VERSION.SDK_INT < 26 || !afterIme.isShowingHintText)) {
+                afterIme.text?.toString().orEmpty()
+            } else ""
+            lastTypeVerified = afterIme == null || textEqualsExpected(afterIme) || afterText.isNotEmpty()
+            Log.i(TAG, "smartTypeText committed via no-clipboard IME (verified=$lastTypeVerified)")
         } else {
             var setAccepted = false
             try {
@@ -1942,7 +2125,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
 
             if (setAccepted) {
-                Thread.sleep(180)
+                Thread.sleep(60)
                 target = currentTarget()
                 lastTypeVerified = textEqualsExpected(target)
                 if (!lastTypeVerified) {
@@ -1958,7 +2141,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                 val currentText = fresh.text?.toString().orEmpty()
                 if (currentText.isNotBlank()) {
                     val cleared = try { setValue(fresh, "") } catch (_: Exception) { false }
-                    Thread.sleep(120)
+                    Thread.sleep(50)
                     target = currentTarget()
                     if (!cleared || !target?.text?.toString().isNullOrBlank()) {
                         Log.w(TAG, "Existing input could not be safely cleared; refusing to append text")
@@ -1979,7 +2162,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                         Log.w(TAG, "Safe paste unavailable; no second typing strategy was attempted")
                         return false
                     }
-                    Thread.sleep(180)
+                    Thread.sleep(60)
                     lastTypeVerified = textEqualsExpected(currentTarget())
                     if (!lastTypeVerified) {
                         Log.w(TAG, "Pasted text could not be verified exactly; refusing to retry and duplicate it")

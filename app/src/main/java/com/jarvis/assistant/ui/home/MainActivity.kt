@@ -85,7 +85,8 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         if (result.resultCode == RESULT_OK && result.data != null) {
             try {
-                if (!JarvisConversationService.isSessionOn.value || JarvisConversationService.connectionStatus.value != "LIVE") {
+                val data = result.data ?: return@registerForActivityResult
+                if (!JarvisConversationService.isSessionOn.value || !JarvisConversationService.connectionStatus.value.startsWith("LIVE", ignoreCase = true)) {
                     Toast.makeText(this, "Start Jarvis and wait for LIVE before sharing your screen.", Toast.LENGTH_LONG).show()
                     return@registerForActivityResult
                 }
@@ -93,7 +94,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Could not start Android's screen-capture service.", Toast.LENGTH_LONG).show()
                     return@registerForActivityResult
                 }
-                val projection = mediaProjectionManager.getMediaProjection(result.resultCode, result.data!!)
+                val projection = mediaProjectionManager.getMediaProjection(result.resultCode, data)
                 val metrics = android.util.DisplayMetrics()
                 @Suppress("DEPRECATION")
                 windowManager.defaultDisplay.getRealMetrics(metrics)
@@ -133,7 +134,7 @@ class MainActivity : AppCompatActivity() {
             JarvisConversationService.stopScreenCapture()
             Toast.makeText(this, "Screen sharing stopped.", Toast.LENGTH_SHORT).show()
         } else {
-            if (!JarvisConversationService.isSessionOn.value || JarvisConversationService.connectionStatus.value != "LIVE") {
+            if (!JarvisConversationService.isSessionOn.value || !JarvisConversationService.connectionStatus.value.startsWith("LIVE", ignoreCase = true)) {
                 Toast.makeText(this, "Start Jarvis and wait for LIVE before sharing your screen.", Toast.LENGTH_LONG).show()
                 return
             }
@@ -200,6 +201,7 @@ class MainActivity : AppCompatActivity() {
         setupNavigationDock()
         selectTab(currentTab)
         observeViewModel()
+        handleLaunchExtras(intent)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (currentTab != TAB_HOME) {
@@ -213,6 +215,32 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchExtras(intent)
+    }
+
+    private fun handleLaunchExtras(launchIntent: Intent?) {
+        if (launchIntent == null) return
+        when {
+            launchIntent.getBooleanExtra("toggle_stop_session", false) -> {
+                launchIntent.removeExtra("toggle_stop_session")
+                if (JarvisConversationService.isSessionOn.value) {
+                    startService(Intent(this, JarvisConversationService::class.java).apply {
+                        action = JarvisConversationService.ACTION_STOP_ALL
+                    })
+                }
+            }
+            launchIntent.getBooleanExtra("auto_start_session", false) -> {
+                launchIntent.removeExtra("auto_start_session")
+                if (!JarvisConversationService.isSessionOn.value) {
+                    handleMicOrOrbClick()
+                }
+            }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

@@ -54,16 +54,51 @@ class ScreenCaptureManager private constructor() {
     val hasReceivedFrame: StateFlow<Boolean> = _hasReceivedFrame.asStateFlow()
 
     private var onFrameCallback: ((ByteArray) -> Unit)? = null
+    var onPriorityFrameCallback: ((ByteArray, Long) -> Unit)? = null
     var onStoppedListener: (() -> Unit)? = null
     private var lastFrameTime = 0L
     @Volatile
     private var lastBitmapTime = 0L
-    private var minFrameIntervalMs = 1000L // 1 FPS keeps shared-screen context fresh while remaining lightweight
+    @Volatile
+    private var targetCaptureFps: Int = 15
+    @Volatile
+    private var minCaptureIntervalMs: Long = 66L // ~15 FPS local capture (supports up to 30 FPS = 33ms)
+    @Volatile
+    private var minFrameIntervalMs: Long = 950L // Safe periodic upload interval for Gemini Live Bidi WebSocket
+    @Volatile
+    private var minPriorityIntervalMs: Long = 150L // Fast burst cap on real screen changes
     private var framesSent = 0
+    private var capturedCountInWindow = 0
+    private var fpsWindowStartMs = 0L
+
+    private val _measuredCaptureFps = MutableStateFlow(0f)
+    val measuredCaptureFps: StateFlow<Float> = _measuredCaptureFps.asStateFlow()
+
+    @Volatile
+    var lastFrameEpoch: Long = 0L
+        private set
+
+    @Volatile
+    private var lastFrameSignature: LongArray? = null
+    private var reusableRowBuffer: ByteArray? = null
+    private var reusableDestBuffer: ByteBuffer? = null
+    private var reusableBitmapA: Bitmap? = null
+    private var reusableBitmapB: Bitmap? = null
+    private var useBitmapA = true
+    private val jpegStream = ByteArrayOutputStream(64 * 1024)
 
     @Volatile
     private var latestBitmap: Bitmap? = null
     private val bitmapLock = Any()
+
+    fun setTargetCaptureFps(fps: Int) {
+        val clamped = fps.coerceIn(1, 30)
+        targetCaptureFps = clamped
+        minCaptureIntervalMs = (1000L / clamped).coerceAtLeast(33L)
+        Log.i(TAG, "Target local screen capture rate set to $clamped FPS (${minCaptureIntervalMs}ms interval)")
+    }
+
+    fun getTargetCaptureFps(): Int = targetCaptureFps
 
     fun isScreenShareActive(): Boolean = _isSharing.value
 
@@ -98,8 +133,9 @@ class ScreenCaptureManager private constructor() {
 
         Log.i(TAG, "Starting screen capture: ${captureWidth}x${captureHeight} (orig: ${originalWidth}x${originalHeight}) at density $density")
 
-        backgroundThread = HandlerThread("JarvisScreenCaptureThread").apply { start() }
-        backgroundHandler = Handler(backgroundThread!!.looper)
+        val bgThread = HandlerThread("JarvisScreenCaptureThread").apply { start() }
+        backgroundThread = bgThread
+        backgroundHandler = Handler(bgThread.looper)
 
         // Mandatory on Android 14+ (API 34/35): Must register callback before createVirtualDisplay
         val callback = object : MediaProjection.Callback() {
@@ -157,9 +193,9 @@ class ScreenCaptureManager private constructor() {
     }
 
     private fun handleImageAvailable(reader: ImageReader, width: Int, height: Int) {
-        val now = System.currentTimeMillis()
-        // Throttle bitmap creation to at most 2 FPS (500ms) to eliminate GC churn on 90Hz/120Hz displays
-        if (now - lastBitmapTime < 500L && latestBitmap != null) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        // High-speed local capture (default 15 FPS / 66ms, configurable up to 30 FPS / 33ms)
+        if (now - lastBitmapTime < minCaptureIntervalMs && latestBitmap != null) {
             val img = reader.acquireLatestImage()
             img?.close()
             return
@@ -176,43 +212,87 @@ class ScreenCaptureManager private constructor() {
             val rowStride = planes[0].rowStride
             val rowPadding = rowStride - pixelStride * width
 
-            val cleanBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val rowBytes = width * pixelStride
-
-            if (rowPadding == 0 && buffer.remaining() >= width * height * pixelStride) {
-                buffer.position(0)
-                cleanBitmap.copyPixelsFromBuffer(buffer)
+            // Double-buffered bitmap reuse eliminates per-frame ARGB_8888 GC churn at 15-30 FPS.
+            val targetBmp = if (useBitmapA) {
+                val existing = reusableBitmapA
+                if (existing == null || existing.isRecycled || existing.width != width || existing.height != height) {
+                    Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { reusableBitmapA = it }
+                } else existing
             } else {
-                val rowBuffer = ByteArray(rowBytes)
-                val destBuffer = ByteBuffer.allocate(width * height * 4)
-                val totalRows = minOf(height, image.height)
-                for (row in 0 until totalRows) {
-                    val srcPos = row * rowStride
-                    if (srcPos + rowBytes <= buffer.capacity()) {
-                        buffer.position(srcPos)
-                        buffer.get(rowBuffer, 0, rowBytes)
-                        destBuffer.put(rowBuffer, 0, rowBytes)
-                    }
-                }
-                destBuffer.rewind()
-                cleanBitmap.copyPixelsFromBuffer(destBuffer)
+                val existing = reusableBitmapB
+                if (existing == null || existing.isRecycled || existing.width != width || existing.height != height) {
+                    Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { reusableBitmapB = it }
+                } else existing
             }
+            useBitmapA = !useBitmapA
 
+            val rowBytes = width * pixelStride
+            val currentEpoch = com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.interactionGeneration.value
             synchronized(bitmapLock) {
-                val old = latestBitmap
-                latestBitmap = cleanBitmap
-                old?.recycle()
+                if (rowPadding == 0 && buffer.remaining() >= width * height * pixelStride) {
+                    buffer.position(0)
+                    targetBmp.copyPixelsFromBuffer(buffer)
+                } else {
+                    val neededDest = width * height * 4
+                    var rowBuffer = reusableRowBuffer
+                    if (rowBuffer == null || rowBuffer.size < rowBytes) {
+                        rowBuffer = ByteArray(rowBytes)
+                        reusableRowBuffer = rowBuffer
+                    }
+                    var destBuffer = reusableDestBuffer
+                    if (destBuffer == null || destBuffer.capacity() < neededDest) {
+                        destBuffer = ByteBuffer.allocateDirect(neededDest)
+                        reusableDestBuffer = destBuffer
+                    }
+                    destBuffer.clear()
+                    val totalRows = minOf(height, image.height)
+                    for (row in 0 until totalRows) {
+                        val srcPos = row * rowStride
+                        if (srcPos + rowBytes <= buffer.capacity()) {
+                            buffer.position(srcPos)
+                            buffer.get(rowBuffer, 0, rowBytes)
+                            destBuffer.put(rowBuffer, 0, rowBytes)
+                        }
+                    }
+                    destBuffer.rewind()
+                    targetBmp.copyPixelsFromBuffer(destBuffer)
+                }
+                latestBitmap = targetBmp
                 lastBitmapTime = now
+                lastFrameEpoch = currentEpoch
             }
             _hasReceivedFrame.value = true
 
-            // Check if we should stream this frame out to Gemini Live
-            if (now - lastFrameTime >= minFrameIntervalMs) {
+            // Track real achieved capture FPS
+            if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
+            capturedCountInWindow++
+            val windowElapsed = now - fpsWindowStartMs
+            if (windowElapsed >= 1000L) {
+                _measuredCaptureFps.value = capturedCountInWindow * 1000f / windowElapsed
+                capturedCountInWindow = 0
+                fpsWindowStartMs = now
+            }
+
+            // Fast 8x8 change detection so static screens don't waste upload bandwidth.
+            val sig = computeQuickSignature(targetBmp)
+            val changed = hasSignificantChange(lastFrameSignature, sig)
+            if (changed) lastFrameSignature = sig
+
+            val elapsedSinceUpload = now - lastFrameTime
+            val shouldPriorityUpload = changed && elapsedSinceUpload >= minPriorityIntervalMs && onPriorityFrameCallback != null
+            val shouldPeriodicUpload = elapsedSinceUpload >= minFrameIntervalMs && (changed || framesSent == 0)
+
+            if (shouldPriorityUpload) {
                 lastFrameTime = now
-                val jpegBytes = compressBitmapToJpeg(cleanBitmap, 70)
+                val jpegBytes = compressBitmapToJpeg(targetBmp, 68)
+                framesSent++
+                onPriorityFrameCallback?.invoke(jpegBytes, currentEpoch)
+            } else if (shouldPeriodicUpload) {
+                lastFrameTime = now
+                val jpegBytes = compressBitmapToJpeg(targetBmp, 70)
                 framesSent++
                 if (framesSent % 10 == 1) {
-                    Log.i(TAG, "Streamed frame #$framesSent to Gemini (${jpegBytes.size / 1024} KB, ${cleanBitmap.width}x${cleanBitmap.height})")
+                    Log.i(TAG, "Streamed frame #$framesSent (${jpegBytes.size / 1024} KB, local=${"%.1f".format(_measuredCaptureFps.value)} FPS, changed=$changed)")
                 }
                 onFrameCallback?.invoke(jpegBytes)
             }
@@ -220,6 +300,47 @@ class ScreenCaptureManager private constructor() {
             Log.e(TAG, "Error acquiring image frame: ${e.message}", e)
         } finally {
             image?.close()
+        }
+    }
+
+    private fun computeQuickSignature(bitmap: Bitmap): LongArray {
+        val cols = 8
+        val rows = 8
+        val sig = LongArray(cols * rows)
+        val stepX = (bitmap.width / cols).coerceAtLeast(1)
+        val stepY = (bitmap.height / rows).coerceAtLeast(1)
+        var idx = 0
+        for (ry in 0 until rows) {
+            val y = (ry * stepY + stepY / 2).coerceAtMost(bitmap.height - 1)
+            for (rx in 0 until cols) {
+                val x = (rx * stepX + stepX / 2).coerceAtMost(bitmap.width - 1)
+                val c = bitmap.getPixel(x, y)
+                val luma = (((c shr 16) and 0xFF) * 3 + ((c shr 8) and 0xFF) * 6 + (c and 0xFF)) / 10
+                sig[idx++] = luma.toLong()
+            }
+        }
+        return sig
+    }
+
+    private fun hasSignificantChange(prev: LongArray?, curr: LongArray): Boolean {
+        if (prev == null || prev.size != curr.size) return true
+        var diffPixels = 0
+        for (i in curr.indices) {
+            if (kotlin.math.abs(curr[i] - prev[i]) > 12L) {
+                diffPixels++
+                if (diffPixels >= 3) return true
+            }
+        }
+        return false
+    }
+
+    /** Immediately grabs the freshest 15-30 FPS frame for priority upload after an action. */
+    fun triggerImmediateSnapshot(quality: Int = 72): Pair<ByteArray, Long>? {
+        synchronized(bitmapLock) {
+            val bmp = latestBitmap ?: return null
+            if (bmp.isRecycled) return null
+            lastFrameTime = android.os.SystemClock.elapsedRealtime()
+            return compressBitmapToJpeg(bmp, quality) to lastFrameEpoch
         }
     }
 
@@ -231,27 +352,34 @@ class ScreenCaptureManager private constructor() {
         synchronized(bitmapLock) {
             val bmp = latestBitmap ?: return null
             if (bmp.isRecycled) return null
-            lastFrameTime = System.currentTimeMillis()
+            lastFrameTime = android.os.SystemClock.elapsedRealtime()
             return compressBitmapToJpeg(bmp, quality)
         }
     }
 
     private fun compressBitmapToJpeg(bitmap: Bitmap, quality: Int): ByteArray {
-        val stream = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
-        return stream.toByteArray()
+        synchronized(jpegStream) {
+            jpegStream.reset()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, jpegStream)
+            return jpegStream.toByteArray()
+        }
     }
 
     fun setStreamingInterval(intervalMs: Long) {
-        this.minFrameIntervalMs = intervalMs.coerceAtLeast(300L)
+        this.minFrameIntervalMs = intervalMs.coerceAtLeast(33L)
     }
 
     fun stopCapture() {
         Log.i(TAG, "Stopping screen capture...")
         _isSharing.value = false
         _hasReceivedFrame.value = false
+        _measuredCaptureFps.value = 0f
         onFrameCallback = null
+        onPriorityFrameCallback = null
         framesSent = 0
+        capturedCountInWindow = 0
+        fpsWindowStartMs = 0L
+        lastFrameSignature = null
 
         try {
             virtualDisplay?.release()
@@ -286,8 +414,13 @@ class ScreenCaptureManager private constructor() {
         backgroundHandler = null
 
         synchronized(bitmapLock) {
-            latestBitmap?.recycle()
             latestBitmap = null
+            reusableBitmapA?.recycle()
+            reusableBitmapA = null
+            reusableBitmapB?.recycle()
+            reusableBitmapB = null
+            reusableRowBuffer = null
+            reusableDestBuffer = null
         }
         Log.i(TAG, "Screen capture stopped cleanly")
     }

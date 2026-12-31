@@ -29,7 +29,7 @@ object ActionVerifier {
         }
 
         if (service.isTerminalSurface()) {
-            delay(200)
+            delay(60)
             return VerificationResult(
                 isVerified = true,
                 reason = "Terminal input command dispatched and verified on terminal surface",
@@ -39,7 +39,7 @@ object ActionVerifier {
         }
 
         for (attempt in 0..retries) {
-            delay(80)
+            delay(40)
             val root = service.getActiveRootNode() ?: service.getAppRootNode()
             if (root == null) {
                 if (attempt < retries) continue
@@ -99,7 +99,7 @@ object ActionVerifier {
     suspend fun verifyClick(
         preSignature: ScreenSignature,
         service: JarvisAccessibilityService,
-        waitMs: Long = 300L
+        waitMs: Long = 100L
     ): VerificationResult {
         delay(waitMs)
         val postRoot = service.getActiveRootNode() ?: service.getAppRootNode()
@@ -124,8 +124,8 @@ object ActionVerifier {
             )
         }
 
-        // Slight extra delay in case of slow animation
-        delay(200L)
+        // Short follow-up check for layout animation without blocking too long
+        delay(90L)
         val secondCheckRoot = service.getActiveRootNode() ?: service.getAppRootNode()
         val secondSignature = ScreenSignatureCalculator.computeSignature(secondCheckRoot)
         if (!secondSignature.isEquivalentTo(preSignature)) {
