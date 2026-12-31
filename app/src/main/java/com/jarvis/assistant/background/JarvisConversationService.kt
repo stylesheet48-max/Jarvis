@@ -198,8 +198,9 @@ class JarvisConversationService : Service() {
                 activeInstance?.demoteFromMediaProjection()
             }
             captureManager.onPriorityFrameCallback = { jpegBytes, epoch ->
-                val frameInstance = activeInstance ?: return@onPriorityFrameCallback
-                if (frameInstance.canSendVideoFrame() &&
+                val frameInstance = activeInstance
+                if (frameInstance != null &&
+                    frameInstance.canSendVideoFrame() &&
                     com.jarvis.assistant.automation.accessibility.JarvisAccessibilityService.isInteractionCurrent(epoch)
                 ) {
                     frameInstance.liveWebSocket?.sendMediaChunk(jpegBytes, forceImmediate = true)

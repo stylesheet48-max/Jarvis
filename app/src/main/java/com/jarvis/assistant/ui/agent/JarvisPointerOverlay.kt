@@ -295,8 +295,9 @@ class JarvisPointerOverlay(private val service: AccessibilityService) : AutoClos
         }
     }
 
+    private data class Mark(val draw: (Canvas) -> Unit, val expiresAt: Long)
+
     private inner class InkCanvasView(context: Context) : View(context) {
-        private data class Mark(val draw: (Canvas) -> Unit, val expiresAt: Long)
         private val marks = ArrayDeque<Mark>()
         private val pruneRunnable = Runnable { pruneExpired() }
 

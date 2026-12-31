@@ -1,5 +1,6 @@
 package com.jarvis.assistant.automation.accessibility
 
+import com.jarvis.assistant.ui.agent.JarvisPointerOverlay
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
